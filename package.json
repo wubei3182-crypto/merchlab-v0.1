@@ -1,0 +1,18 @@
+{
+  "name": "merchlab",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "python scripts/dev.py",
+    "frontend:dev": "cd frontend && npm run dev",
+    "backend:dev": "uvicorn app.main:app --app-dir backend --reload --port 8000",
+    "test": "python -m pytest backend/tests -q",
+    "init-db": "python scripts/init_db.py"
+  },
+  "workspaces": [
+    "frontend"
+  ],
+  "devDependencies": {
+    "playwright": "^1.62.0"
+  }
+}
