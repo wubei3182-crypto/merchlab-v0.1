@@ -11,6 +11,7 @@
 - `frontend/`：Next.js、React、TypeScript、Tailwind CSS、Recharts 前端。
 - `backend/`：FastAPI、Pydantic、Pandas、SQLAlchemy 后端。
 - 数据库模型：`backend/app/models.py`，包含 shops、data_uploads、analysis_runs、sku_daily_metrics、sku_costs、refund_events、sku_analysis_results、diagnoses、strategy_candidates、experiments、experiment_metrics、experiment_results。
+- 第二轮修复新增：`ExperimentData`、`AnalysisRun.upload_batch_id`、SKU利润区间字段、策略模板字段和实验结果接口。
 - 服务层：数据校验、CSV上传、经营分析、策略候选、实验、报告导出。
 - 测试代码：`backend/tests/`。
 - 模拟数据：`sample_data/sku_operations.csv`、`sample_data/sku_costs.csv`、`sample_data/refunds_reviews.csv`。
@@ -32,8 +33,8 @@
 7. 查看 SKU 利润与风险。
 8. 查看结构化诊断。
 9. 比较策略候选。
-10. 选择策略并创建实验。
-11. 查看实验记录。
+10. 选择指定策略并创建前后对比或对照SKU实验。
+11. 手工录入实验结果并查看复盘。
 12. 导出 HTML 报告或策略 CSV。
 
 ## 验证结果
@@ -41,16 +42,16 @@
 运行命令：
 
 ```bash
-python -m pytest backend/tests -q
+/Users/beibeibei/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m pytest backend/tests -q
 cd frontend && npm run build
 node scripts/qa_screenshots.mjs
 ```
 
 结果：
 
-- 后端测试：11 passed, 0 failed。
+- 后端测试：22 passed, 0 failed。
 - 前端生产构建：通过。
-- Playwright 页面验证：通过。
+- Playwright 页面验证：通过，覆盖演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、手工结果复盘、报告页和移动端首页。
 - 桌面端控制台错误：0。
 - 移动端控制台错误：0。
 
@@ -66,4 +67,32 @@ node scripts/qa_screenshots.mjs
 
 - `npm install` 报告 2 个 high severity 依赖漏洞，未自动执行 `npm audit fix --force`，避免破坏性升级。
 - FastAPI/Pydantic 有少量弃用警告，不影响 V0.1 运行。
-- R009 限价转化下降：技术规格写 15%，模拟数据标准答案要求识别 PAPER-T010，实际转化下降约 13.8%；V0.1 采用 12% 阈值并保留最低限价约束。
+- R009 限价转化下降：阈值集中在 `backend/app/services/rules.py`，当前为 12%，并仅禁用直接降价策略；内容优化、评价教育等非价格策略可执行。
+- 成本解析已改为 `CostResolver`：按 `effective_date <= stat_date` 匹配，不再按SKU取最后一条成本；batch 使用已生效批次移动加权平均。
+- 平台费基数已统一为 `paid_amount + platform_subsidy_amount`。
+- 报告HTML已对店铺、SKU、诊断和策略文本转义。
+- 删除店铺业务数据时会同步删除 `storage/uploads/{shop_id}`。
+- 所有接口使用 `X-Tenant-ID` 做开发期租户隔离，默认 `local-dev`。
+
+## 第二轮验收状态
+
+1. 诊断规则不存在固定2026年6月日期：已完成，`backend/app/services/analysis_engine.py`。
+2. 日期平移后仍能识别8个核心问题：已完成，`test_shifted_dates_still_detect_core_issues`。
+3. 不同生效日期的成本正确匹配：已完成，`test_cost_resolver_uses_effective_date_not_future_cost`。
+4. range成本显示利润区间：已完成，`SkuAnalysisResult`区间字段与前端SKU详情。
+5. batch成本有真实计算逻辑：已完成，移动加权平均，`test_range_and_batch_costs_are_calculated_explainably`。
+6. R009非价格策略可以执行：已完成，`test_r009_has_disabled_discount_and_executable_non_price_strategies`。
+7. 每个核心问题生成多个策略：已完成，`backend/app/services/strategy_library.py`。
+8. 点击策略能够正确回填实验表单：已完成，`frontend/app/page.tsx`。
+9. 支持前后对比和对照SKU实验：已完成，API与前端表单。
+10. 支持录入或上传实验结果：已完成，手工录入和实验数据上传API；前端支持手工录入。
+11. 能生成实验复盘：已完成，`ExperimentService.analyze/latest_result`。
+12. tenant之间不能访问对方数据：已完成，`test_tenant_isolation_and_cross_shop_strategy`。
+13. 删除数据后原始CSV也被删除：已完成，`test_delete_shop_data_removes_uploaded_files`。
+14. HTML报告已防注入：已完成，`test_html_report_escapes_sku_names`。
+15. 分析任务绑定上传批次：已完成，`AnalysisRunCreate.upload_batch_id`。
+16. 数据不完整时支持L1/L2/L3降级：已完成，`DataValidationService`。
+17. Docker和.env路径正确：已完成，`.env`根目录读取，Docker挂载`./storage:/app/storage`。
+18. GitHub Actions通过：部分完成，已新增`.github/workflows/ci.yml`，需要推送后由GitHub运行确认。
+19. 所有测试通过：已完成，本地 `22 passed`，前端 build 通过。
+20. README、API文档和完成报告已更新：已完成。

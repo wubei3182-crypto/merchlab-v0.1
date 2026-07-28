@@ -25,10 +25,10 @@ def test_analysis_success_detects_expected_core_issues(client, sample_files):
 def test_analysis_without_valid_data_fails_readably(client):
     shop = create_shop(client)
 
-    response = client.post(f"/api/shops/{shop['id']}/analysis")
+    response = client.post(f"/api/shops/{shop['id']}/analysis", json={"upload_batch_id": "missing-batch"})
 
-    assert response.status_code == 400
-    assert "请先上传" in response.json()["detail"]
+    assert response.status_code == 404
+    assert "上传批次" in response.json()["detail"]
 
 
 def test_dashboard_endpoint_uses_analysis_payload(client, sample_files):

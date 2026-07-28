@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "python scripts/dev.py",
+    "dev": "python3 scripts/dev.py",
     "frontend:dev": "cd frontend && npm run dev",
     "backend:dev": "uvicorn app.main:app --app-dir backend --reload --port 8000",
-    "test": "python -m pytest backend/tests -q",
-    "init-db": "python scripts/init_db.py"
+    "test": "python3 -m pytest backend/tests -q",
+    "init-db": "python3 scripts/init_db.py"
   },
   "workspaces": [
     "frontend"

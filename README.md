@@ -19,6 +19,7 @@ V0.1 支持通过三份 CSV 独立运行，不接 ERP、不接抖店 API、不�
 - FastAPI接口文档：`/docs`。
 - SQLite开发数据库，SQLAlchemy数据访问层，表结构兼容后续PostgreSQL迁移。
 - pytest自动测试。
+- 第二轮修复：动态滚动窗口诊断、按生效日期解析成本、成本区间、batch移动加权成本、策略模板库、实验复盘、tenant隔离、HTML报告转义、上传批次绑定分析。
 
 ## 未实现功能
 
@@ -32,15 +33,18 @@ V0.1 支持通过三份 CSV 独立运行，不接 ERP、不接抖店 API、不�
 ## 重要口径说明
 
 1. 现有资料中 `engine_walkthrough (1).ipynb` 引用了 `merchlab.pipeline.AnalysisPipeline`，但提供的文件夹没有该 Python 包源码。因此 V0.1 在 `backend/app/services/analysis_engine.py` 中实现了同名职责的确定性服务层，遵守 `TECHNICAL_SPEC.md`：数字由代码计算，诊断必须引用证据，AI不可用时基础分析仍然可用。
-2. 技术规格写明 R009 “限价转化下降”阈值为 15%，但模拟数据中 PAPER-T010 的转化下降约 13.8%，标准答案要求识别它。V0.1 采用保守方案：必须满足“成交价接近最低限价”，并将转化下降阈值设为 12%。后续建议在PRD/技术规格中统一该阈值。
+2. 技术规格写明 R009 “限价转化下降”阈值为 15%，但模拟数据中 PAPER-T010 的转化下降约 13.8%，标准答案要求识别它。V0.1 修复版将阈值集中在 `backend/app/services/rules.py`，当前为 12%。后续建议在PRD/技术规格中统一该阈值。
 3. 技术规格中净销售收入口径为 `用户实付 + 平台补贴 - 退款`；数据字典中存在 `paid_amount - refund_amount` 表述。V0.1 采用技术规格口径。
+4. 平台费估算基数为 `paid_amount + platform_subsidy_amount`。退款后的平台费退回暂不复杂化，这是V0.1经营估算口径。
+5. 成本按 `sku_code + effective_date <= stat_date` 匹配。`range` 成本输出利润区间；`batch` 成本使用已生效批次移动加权平均；`expected_rebate_per_unit` 只进入预计利润，不进入确定性贡献利润。
+6. 开发期租户隔离通过请求头 `X-Tenant-ID` 实现，默认 `local-dev`。
 
 ## 本地运行
 
 ### 1. 安装后端依赖
 
 ```bash
-python -m pip install -r requirements.txt
+python3 -m pip install -r requirements.txt
 ```
 
 ### 2. 安装前端依赖
@@ -72,13 +76,13 @@ npm run dev
 ## 测试
 
 ```bash
-python -m pytest backend/tests -q
+python3 -m pytest backend/tests -q
 ```
 
 当前结果：
 
-- 测试数量：11
-- 通过数量：11
+- 测试数量：22
+- 通过数量：22
 - 失败数量：0
 
 ## 项目结构
@@ -112,6 +116,28 @@ python -m pytest backend/tests -q
 ```bash
 docker compose up --build
 ```
+
+`.env` 从仓库根目录读取：
+
+```bash
+cp .env.example .env
+```
+
+Docker上传目录统一挂载为：
+
+```text
+./storage:/app/storage
+```
+
+## 数据库迁移说明
+
+本项目当前没有引入 Alembic。第二轮修复新增了 `upload_batch_id`、SKU利润区间、策略扩展字段和 `experiment_data` 表。开发环境最简单方式是停止服务后重建 SQLite：
+
+```bash
+npm run init-db
+```
+
+如需保留旧数据，后续应补 Alembic 迁移脚本并对旧表执行 `ALTER TABLE`。
 
 生产化建议：
 

@@ -24,6 +24,35 @@ FastAPI启动后，交互式文档位于：
 | POST | `/api/shops/{shop_id}/experiments` | 创建实验 |
 | GET | `/api/shops/{shop_id}/experiments` | 实验列表 |
 | GET | `/api/experiments/{experiment_id}` | 实验详情 |
+| PATCH | `/api/experiments/{experiment_id}` | 更新实验 |
+| POST | `/api/experiments/{experiment_id}/start` | 启动实验 |
+| POST | `/api/experiments/{experiment_id}/stop` | 停止实验 |
+| POST | `/api/experiments/{experiment_id}/results/manual` | 手工录入实验结果 |
+| POST | `/api/experiments/{experiment_id}/data` | 上传实验期SKU经营数据 |
+| POST | `/api/experiments/{experiment_id}/analyze` | 自动计算实验复盘 |
+| GET | `/api/experiments/{experiment_id}/result` | 查看实验复盘 |
 | DELETE | `/api/shops/{shop_id}/data` | 删除店铺业务数据 |
 | GET | `/api/shops/{shop_id}/report?format=html` | HTML报告 |
 | GET | `/api/shops/{shop_id}/report?format=csv` | 策略CSV |
+
+## 请求头
+
+开发期租户隔离使用：
+
+```text
+X-Tenant-ID: local-dev
+```
+
+未传时默认 `local-dev`。所有 shop、upload、analysis、SKU、diagnosis、strategy、experiment 和 report 接口都按 tenant 过滤；无权限对象返回404。
+
+## 分析请求
+
+启动分析必须显式绑定上传批次：
+
+```json
+{
+  "upload_batch_id": "..."
+}
+```
+
+该批次必须属于当前 shop 和 tenant，且校验状态为 `validated`。

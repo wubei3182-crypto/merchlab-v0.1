@@ -22,6 +22,10 @@ export type UploadValidation = {
   upload_id: string;
   shop_id: string;
   can_start_analysis: boolean;
+  completeness_level: string;
+  available_features: string[];
+  unavailable_features: string[];
+  missing_for_next_level: string[];
   files: Array<{
     file_type: string;
     filename: string;
@@ -41,6 +45,7 @@ export type UploadValidation = {
 export type Dashboard = {
   shop_id: string;
   analysis_id: string;
+  upload_batch_id?: string;
   is_demo: boolean;
   period: { start?: string; end?: string };
   kpis: Record<string, number>;
@@ -55,13 +60,18 @@ export type Sku = {
   sku_name: string;
   net_sales_revenue: number;
   contribution_profit: number;
+  contribution_profit_lower?: number | null;
+  contribution_profit_upper?: number | null;
   contribution_margin: number;
+  contribution_margin_lower?: number | null;
+  contribution_margin_upper?: number | null;
   unit_contribution_profit: number;
   ad_roas: number;
   refund_loss_rate: number;
   inventory_days: number;
   sku_segment: string;
   risk_type: string;
+  cost_confidence: string;
   raw: Record<string, unknown>;
 };
 
@@ -86,10 +96,14 @@ export type Strategy = {
   id: string;
   diagnosis_id?: string | null;
   sku_code: string;
+  strategy_code: string;
+  action_type: string;
   issue_type: string;
   strategy_name: string;
   priority_score: number;
   expected_impact: number;
+  estimated_profit_impact_lower?: number | null;
+  estimated_profit_impact_upper?: number | null;
   data_confidence: number;
   feasibility: number;
   speed: number;
@@ -99,6 +113,7 @@ export type Strategy = {
   disabled_reason?: string | null;
   reason: string;
   recommended_action: string;
+  recommended_experiment_method: string;
   raw: Record<string, unknown>;
 };
 
@@ -121,6 +136,23 @@ export type Experiment = {
   notes?: string | null;
 };
 
+export type ExperimentResult = {
+  experiment_id: string;
+  status: string;
+  method: string;
+  sample_size: number;
+  core_metric_change?: number | null;
+  core_metric_change_rate?: number | null;
+  guardrail_metric_change?: number | null;
+  guardrail_metric_change_rate?: number | null;
+  contribution_profit_change?: number | null;
+  net_effect?: number | null;
+  data_sufficiency: string;
+  recommendation: string;
+  uncertainty: string;
+  next_step: string;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -138,7 +170,7 @@ export const api = {
   createShop: (payload: { name: string; platform: string; category?: string; use_demo_data?: boolean }) =>
     request<Shop>("/api/shops", { method: "POST", body: JSON.stringify(payload) }),
   upload: (shopId: string, form: FormData) => request<{ upload_id: string; validation: UploadValidation }>(`/api/shops/${shopId}/uploads`, { method: "POST", body: form }),
-  runAnalysis: (shopId: string) => request<{ id: string; status: string; error_message?: string }>(`/api/shops/${shopId}/analysis`, { method: "POST" }),
+  runAnalysis: (shopId: string, uploadBatchId: string) => request<{ id: string; status: string; error_message?: string }>(`/api/shops/${shopId}/analysis`, { method: "POST", body: JSON.stringify({ upload_batch_id: uploadBatchId }) }),
   dashboard: (shopId: string) => request<Dashboard>(`/api/shops/${shopId}/dashboard`),
   skus: (shopId: string, params = "") => request<Sku[]>(`/api/shops/${shopId}/skus${params}`),
   skuDetail: (shopId: string, skuCode: string) => request<{ sku: Sku; diagnoses: Diagnosis[]; strategies: Strategy[]; daily_metrics: Record<string, unknown>[]; costs: Record<string, unknown>[] }>(`/api/shops/${shopId}/skus/${skuCode}`),
@@ -146,6 +178,11 @@ export const api = {
   strategies: (shopId: string, params = "") => request<Strategy[]>(`/api/shops/${shopId}/strategies${params}`),
   experiments: (shopId: string) => request<Experiment[]>(`/api/shops/${shopId}/experiments`),
   createExperiment: (shopId: string, payload: Record<string, unknown>) => request<Experiment>(`/api/shops/${shopId}/experiments`, { method: "POST", body: JSON.stringify(payload) }),
+  updateExperiment: (experimentId: string, payload: Record<string, unknown>) => request<Experiment>(`/api/experiments/${experimentId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  startExperiment: (experimentId: string) => request<Experiment>(`/api/experiments/${experimentId}/start`, { method: "POST" }),
+  stopExperiment: (experimentId: string) => request<Experiment>(`/api/experiments/${experimentId}/stop`, { method: "POST" }),
+  manualExperimentResult: (experimentId: string, payload: Record<string, unknown>) => request<{ result: Record<string, unknown> }>(`/api/experiments/${experimentId}/results/manual`, { method: "POST", body: JSON.stringify(payload) }),
+  experimentResult: (experimentId: string) => request<ExperimentResult>(`/api/experiments/${experimentId}/result`),
   deleteData: (shopId: string) => request<{ status: string }>(`/api/shops/${shopId}/data`, { method: "DELETE" }),
   reportUrl: (shopId: string, format = "html") => `${API_BASE}/api/shops/${shopId}/report?format=${format}`
 };

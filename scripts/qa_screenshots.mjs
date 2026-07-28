@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-const outDir = "/Users/beibeibei/Documents/商策ai/screenshots";
+const outDir = path.resolve(process.cwd(), "screenshots");
 await fs.mkdir(outDir, { recursive: true });
 
 const browser = await chromium.launch({ headless: true });
@@ -24,12 +24,54 @@ await page.getByText("净销售收入").first().waitFor({ timeout: 30000 });
 await page.waitForLoadState("networkidle");
 await page.screenshot({ path: path.join(outDir, "02-dashboard.png"), fullPage: false });
 
+await page.getByRole("button", { name: "SKU利润与风险" }).click();
+await page.getByText("点击SKU查看详情").waitFor({ timeout: 15000 });
+await page.locator("tbody tr").first().click();
+await page.getByRole("heading", { name: /详情/ }).waitFor({ timeout: 15000 });
+
 await page.getByRole("button", { name: "策略机会池" }).click();
 await page.getByText("策略对比").waitFor({ timeout: 15000 });
+await page.getByRole("button", { name: "对比" }).first().click();
+await page.getByText("限价适配").waitFor({ timeout: 15000 });
 await page.screenshot({ path: path.join(outDir, "03-strategies.png"), fullPage: false });
+
+const shops = await (await fetch("http://127.0.0.1:8000/api/shops")).json();
+const shopId = shops[0].id;
+const skus = await (await fetch(`http://127.0.0.1:8000/api/shops/${shopId}/skus`)).json();
+
+await page.locator("article", { hasText: "可执行" }).getByRole("link", { name: "创建实验" }).first().click();
+const targetInput = page.locator('input[name="target_sku"]');
+await targetInput.waitFor({ timeout: 15000 });
+const targetSku = await targetInput.inputValue();
+if (!targetSku) throw new Error("Strategy experiment form did not auto-fill target SKU");
+await page.locator('input[name="start_date"]').fill("2026-07-01");
+await page.locator('input[name="end_date"]').fill("2026-07-14");
+await page.getByRole("button", { name: "创建实验" }).click();
+await page.getByText("手工录入实验结果与复盘").waitFor({ timeout: 15000 });
+
+await page.getByRole("button", { name: "策略机会池" }).click();
+await page.locator("article", { hasText: "可执行" }).getByRole("link", { name: "创建实验" }).first().click();
+await page.locator('select[name="method"]').selectOption("control_sku");
+const controlSku = skus.find((sku) => sku.sku_code !== targetSku)?.sku_code;
+if (!controlSku) throw new Error("No control SKU available for QA");
+await page.locator('input[name="control_sku"]').fill(controlSku);
+await page.locator('input[name="start_date"]').fill("2026-07-15");
+await page.locator('input[name="end_date"]').fill("2026-07-28");
+await page.getByRole("button", { name: "创建实验" }).click();
+await page.getByRole("columnheader", { name: "对照SKU" }).waitFor({ timeout: 15000 });
 
 await page.getByRole("button", { name: "实验中心" }).click();
 await page.getByText("实验中心").last().waitFor({ timeout: 15000 });
+await page.getByPlaceholder("实验前核心指标").fill("1000");
+await page.getByPlaceholder("实验后核心指标").fill("1200");
+await page.getByPlaceholder("实验前护栏指标").fill("0.05");
+await page.getByPlaceholder("实验后护栏指标").fill("0.05");
+await page.getByPlaceholder("实验前订单量").fill("50");
+await page.getByPlaceholder("实验后订单量").fill("70");
+await page.getByPlaceholder("实验前贡献利润").fill("1000");
+await page.getByPlaceholder("实验后贡献利润").fill("1300");
+await page.getByRole("button", { name: "保存并生成复盘" }).click();
+await page.getByText("建议：expand").waitFor({ timeout: 15000 });
 await page.screenshot({ path: path.join(outDir, "04-experiments.png"), fullPage: false });
 
 await page.getByRole("button", { name: "报告导出" }).click();

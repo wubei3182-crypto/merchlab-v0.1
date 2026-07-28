@@ -1,16 +1,20 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from app import models
 from app.database import get_db
 from app.schemas import (
+    AnalysisRunCreate,
     AnalysisRunRead,
     DashboardRead,
     DiagnosisRead,
     ExperimentCreate,
+    ExperimentResultRead,
     ExperimentRead,
+    ExperimentUpdate,
+    ManualExperimentResultCreate,
     ShopCreate,
     ShopRead,
     SkuRead,
@@ -27,16 +31,28 @@ from app.services.report import ReportService
 router = APIRouter(prefix="/api")
 
 
-def get_shop_or_404(db: Session, shop_id: str) -> models.Shop:
-    shop = db.get(models.Shop, shop_id)
+def get_current_tenant(x_tenant_id: str = Header(default="local-dev")) -> str:
+    return x_tenant_id.strip() or "local-dev"
+
+
+def get_shop_or_404(db: Session, shop_id: str, tenant_id: str) -> models.Shop:
+    shop = db.query(models.Shop).filter_by(id=shop_id, tenant_id=tenant_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="店铺不存在。")
     return shop
 
 
+def get_experiment_or_404(db: Session, experiment_id: str, tenant_id: str) -> models.Experiment:
+    experiment = db.query(models.Experiment).filter_by(id=experiment_id, tenant_id=tenant_id).first()
+    if not experiment:
+        raise HTTPException(status_code=404, detail="实验不存在。")
+    return experiment
+
+
 @router.post("/shops", response_model=ShopRead)
-def create_shop(payload: ShopCreate, db: Session = Depends(get_db)):
+def create_shop(payload: ShopCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
     shop = models.Shop(
+        tenant_id=tenant_id,
         name=payload.name,
         platform=payload.platform,
         category=payload.category,
@@ -48,8 +64,8 @@ def create_shop(payload: ShopCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(shop)
     if payload.use_demo_data:
-        DataUploadService().create_demo_upload(db, shop)
-        run = models.AnalysisRun(shop_id=shop.id, status="pending")
+        upload_id, _validation = DataUploadService().create_demo_upload(db, shop)
+        run = models.AnalysisRun(shop_id=shop.id, tenant_id=tenant_id, merchant_id=shop.merchant_id, upload_batch_id=upload_id, status="pending")
         db.add(run)
         db.commit()
         AnalysisEngineService().run(db, shop, run)
@@ -58,13 +74,13 @@ def create_shop(payload: ShopCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/shops", response_model=list[ShopRead])
-def list_shops(db: Session = Depends(get_db)):
-    return db.query(models.Shop).order_by(models.Shop.created_at.desc()).all()
+def list_shops(db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    return db.query(models.Shop).filter_by(tenant_id=tenant_id).order_by(models.Shop.created_at.desc()).all()
 
 
 @router.get("/shops/{shop_id}", response_model=ShopRead)
-def get_shop(shop_id: str, db: Session = Depends(get_db)):
-    return get_shop_or_404(db, shop_id)
+def get_shop(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    return get_shop_or_404(db, shop_id, tenant_id)
 
 
 @router.post("/shops/{shop_id}/uploads", response_model=UploadRead)
@@ -74,8 +90,9 @@ def upload_data(
     sku_costs: UploadFile = File(...),
     refunds_reviews: UploadFile = File(...),
     db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
 ):
-    shop = get_shop_or_404(db, shop_id)
+    shop = get_shop_or_404(db, shop_id, tenant_id)
     upload_id, validation = DataUploadService().save_uploaded_files(
         db,
         shop,
@@ -94,7 +111,9 @@ def upload_data(
 
 
 @router.get("/uploads/{upload_id}/validation", response_model=UploadValidationRead)
-def get_upload_validation(upload_id: str, db: Session = Depends(get_db)):
+def get_upload_validation(upload_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    if not db.query(models.DataUpload).filter_by(upload_batch_id=upload_id, tenant_id=tenant_id).first():
+        raise HTTPException(status_code=404, detail="上传记录不存在。")
     validation = DataUploadService().validation_for_upload(db, upload_id)
     if not validation:
         raise HTTPException(status_code=404, detail="上传记录不存在。")
@@ -102,13 +121,14 @@ def get_upload_validation(upload_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/shops/{shop_id}/analysis", response_model=AnalysisRunRead)
-def run_analysis(shop_id: str, db: Session = Depends(get_db)):
-    shop = get_shop_or_404(db, shop_id)
-    source_count = db.query(models.SkuDailyMetric).filter_by(shop_id=shop_id).count()
-    cost_count = db.query(models.SkuCost).filter_by(shop_id=shop_id).count()
-    if source_count == 0 or cost_count == 0:
-        raise HTTPException(status_code=400, detail="请先上传并通过校验三份CSV。")
-    run = models.AnalysisRun(shop_id=shop_id, status="pending")
+def run_analysis(shop_id: str, payload: AnalysisRunCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    shop = get_shop_or_404(db, shop_id, tenant_id)
+    uploads = db.query(models.DataUpload).filter_by(shop_id=shop_id, tenant_id=tenant_id, upload_batch_id=payload.upload_batch_id).all()
+    if not uploads:
+        raise HTTPException(status_code=404, detail="上传批次不存在。")
+    if any(item.status != "validated" for item in uploads):
+        raise HTTPException(status_code=400, detail="该上传批次未通过校验，不能启动分析。")
+    run = models.AnalysisRun(shop_id=shop_id, tenant_id=tenant_id, merchant_id=shop.merchant_id, upload_batch_id=payload.upload_batch_id, status="pending")
     db.add(run)
     db.commit()
     run = AnalysisEngineService().run(db, shop, run)
@@ -116,24 +136,24 @@ def run_analysis(shop_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/analysis/{analysis_id}/status", response_model=AnalysisRunRead)
-def get_analysis_status(analysis_id: str, db: Session = Depends(get_db)):
-    run = db.get(models.AnalysisRun, analysis_id)
+def get_analysis_status(analysis_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    run = db.query(models.AnalysisRun).filter_by(id=analysis_id, tenant_id=tenant_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="分析任务不存在。")
     return run
 
 
-def latest_successful_run(db: Session, shop_id: str) -> models.AnalysisRun:
-    run = db.query(models.AnalysisRun).filter_by(shop_id=shop_id, status="succeeded").order_by(models.AnalysisRun.created_at.desc()).first()
+def latest_successful_run(db: Session, shop_id: str, tenant_id: str) -> models.AnalysisRun:
+    run = db.query(models.AnalysisRun).filter_by(shop_id=shop_id, tenant_id=tenant_id, status="succeeded").order_by(models.AnalysisRun.created_at.desc()).first()
     if not run:
         raise HTTPException(status_code=404, detail="暂无成功分析结果。")
     return run
 
 
 @router.get("/shops/{shop_id}/dashboard", response_model=DashboardRead)
-def get_dashboard(shop_id: str, db: Session = Depends(get_db)):
-    get_shop_or_404(db, shop_id)
-    run = latest_successful_run(db, shop_id)
+def get_dashboard(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    get_shop_or_404(db, shop_id, tenant_id)
+    run = latest_successful_run(db, shop_id, tenant_id)
     return run.summary
 
 
@@ -145,9 +165,10 @@ def list_skus(
     risk_type: str | None = None,
     sku_segment: str | None = None,
     db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
 ):
-    get_shop_or_404(db, shop_id)
-    query = db.query(models.SkuAnalysisResult).filter_by(shop_id=shop_id)
+    get_shop_or_404(db, shop_id, tenant_id)
+    query = db.query(models.SkuAnalysisResult).filter_by(shop_id=shop_id, tenant_id=tenant_id)
     if risk_type:
         query = query.filter(models.SkuAnalysisResult.risk_type == risk_type)
     if sku_segment:
@@ -158,15 +179,15 @@ def list_skus(
 
 
 @router.get("/shops/{shop_id}/skus/{sku_code}", response_model=dict)
-def get_sku_detail(shop_id: str, sku_code: str, db: Session = Depends(get_db)):
-    get_shop_or_404(db, shop_id)
-    sku = db.query(models.SkuAnalysisResult).filter_by(shop_id=shop_id, sku_code=sku_code).first()
+def get_sku_detail(shop_id: str, sku_code: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    get_shop_or_404(db, shop_id, tenant_id)
+    sku = db.query(models.SkuAnalysisResult).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).first()
     if not sku:
         raise HTTPException(status_code=404, detail="SKU不存在。")
-    diagnoses = db.query(models.Diagnosis).filter_by(shop_id=shop_id, sku_code=sku_code).all()
-    strategies = db.query(models.StrategyCandidate).filter_by(shop_id=shop_id, sku_code=sku_code).order_by(models.StrategyCandidate.priority_score.desc()).all()
-    trend = db.query(models.SkuDailyMetric).filter_by(shop_id=shop_id, sku_code=sku_code).all()
-    costs = db.query(models.SkuCost).filter_by(shop_id=shop_id, sku_code=sku_code).all()
+    diagnoses = db.query(models.Diagnosis).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).all()
+    strategies = db.query(models.StrategyCandidate).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).order_by(models.StrategyCandidate.priority_score.desc()).all()
+    trend = db.query(models.SkuDailyMetric).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).all()
+    costs = db.query(models.SkuCost).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).all()
     return {
         "sku": SkuRead.model_validate(sku).model_dump(mode="json"),
         "diagnoses": [DiagnosisRead.model_validate(item).model_dump(mode="json") for item in diagnoses],
@@ -177,9 +198,9 @@ def get_sku_detail(shop_id: str, sku_code: str, db: Session = Depends(get_db)):
 
 
 @router.get("/shops/{shop_id}/diagnoses", response_model=list[DiagnosisRead])
-def list_diagnoses(shop_id: str, severity: str | None = None, sku_code: str | None = None, db: Session = Depends(get_db)):
-    get_shop_or_404(db, shop_id)
-    query = db.query(models.Diagnosis).filter_by(shop_id=shop_id)
+def list_diagnoses(shop_id: str, severity: str | None = None, sku_code: str | None = None, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    get_shop_or_404(db, shop_id, tenant_id)
+    query = db.query(models.Diagnosis).filter_by(shop_id=shop_id, tenant_id=tenant_id)
     if severity:
         query = query.filter(models.Diagnosis.severity == severity)
     if sku_code:
@@ -193,14 +214,21 @@ def list_strategies(
     sku_code: str | None = None,
     issue_type: str | None = None,
     preference: str | None = Query(None, pattern="^(low_risk|fast|high_profit)$"),
+    action_type: str | None = None,
+    executable: bool | None = None,
     db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
 ):
-    get_shop_or_404(db, shop_id)
-    query = db.query(models.StrategyCandidate).filter_by(shop_id=shop_id)
+    get_shop_or_404(db, shop_id, tenant_id)
+    query = db.query(models.StrategyCandidate).filter_by(shop_id=shop_id, tenant_id=tenant_id)
     if sku_code:
         query = query.filter(models.StrategyCandidate.sku_code == sku_code)
     if issue_type:
         query = query.filter(models.StrategyCandidate.issue_type == issue_type)
+    if action_type:
+        query = query.filter(models.StrategyCandidate.action_type == action_type)
+    if executable is not None:
+        query = query.filter(models.StrategyCandidate.is_disabled.is_(not executable))
     if preference == "low_risk":
         query = query.order_by(models.StrategyCandidate.risk_penalty.asc(), models.StrategyCandidate.priority_score.desc())
     elif preference == "fast":
@@ -213,40 +241,82 @@ def list_strategies(
 
 
 @router.post("/shops/{shop_id}/experiments", response_model=ExperimentRead)
-def create_experiment(shop_id: str, payload: ExperimentCreate, db: Session = Depends(get_db)):
-    get_shop_or_404(db, shop_id)
-    if payload.strategy_id:
-        strategy = db.get(models.StrategyCandidate, payload.strategy_id)
-        if strategy and strategy.is_disabled:
-            raise HTTPException(status_code=400, detail=strategy.disabled_reason or "该策略受商品约束限制，不能创建实验。")
-    return ExperimentService().create(db, shop_id, payload)
+def create_experiment(shop_id: str, payload: ExperimentCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    shop = get_shop_or_404(db, shop_id, tenant_id)
+    return ExperimentService().create(db, shop, payload)
 
 
 @router.get("/shops/{shop_id}/experiments", response_model=list[ExperimentRead])
-def list_experiments(shop_id: str, db: Session = Depends(get_db)):
-    get_shop_or_404(db, shop_id)
-    return db.query(models.Experiment).filter_by(shop_id=shop_id).order_by(models.Experiment.created_at.desc()).all()
+def list_experiments(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    get_shop_or_404(db, shop_id, tenant_id)
+    return db.query(models.Experiment).filter_by(shop_id=shop_id, tenant_id=tenant_id).order_by(models.Experiment.created_at.desc()).all()
 
 
 @router.get("/experiments/{experiment_id}", response_model=ExperimentRead)
-def get_experiment(experiment_id: str, db: Session = Depends(get_db)):
-    experiment = db.get(models.Experiment, experiment_id)
-    if not experiment:
-        raise HTTPException(status_code=404, detail="实验不存在。")
-    return experiment
+def get_experiment(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    return get_experiment_or_404(db, experiment_id, tenant_id)
+
+
+@router.patch("/experiments/{experiment_id}", response_model=ExperimentRead)
+def update_experiment(experiment_id: str, payload: ExperimentUpdate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    experiment = get_experiment_or_404(db, experiment_id, tenant_id)
+    shop = get_shop_or_404(db, experiment.shop_id, tenant_id)
+    return ExperimentService().update(db, shop, experiment, payload)
+
+
+@router.post("/experiments/{experiment_id}/start", response_model=ExperimentRead)
+def start_experiment(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    return ExperimentService().start(db, get_experiment_or_404(db, experiment_id, tenant_id))
+
+
+@router.post("/experiments/{experiment_id}/stop", response_model=ExperimentRead)
+def stop_experiment(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    return ExperimentService().stop(db, get_experiment_or_404(db, experiment_id, tenant_id))
+
+
+@router.post("/experiments/{experiment_id}/results/manual")
+def save_manual_experiment_result(experiment_id: str, payload: ManualExperimentResultCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    experiment = get_experiment_or_404(db, experiment_id, tenant_id)
+    result = ExperimentService().save_manual_result(db, experiment, payload)
+    return {"experiment_id": experiment_id, "result_id": result.id, "status": experiment.status, "result": result.metric_values}
+
+
+@router.post("/experiments/{experiment_id}/data")
+def upload_experiment_data(
+    experiment_id: str,
+    phase: str = Query("treatment", pattern="^(baseline|treatment)$"),
+    group: str = Query("target", pattern="^(target|control)$"),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
+):
+    experiment = get_experiment_or_404(db, experiment_id, tenant_id)
+    rows = ExperimentService().save_experiment_data(db, experiment, file.filename or "experiment_data.csv", file.file, phase, group)
+    return {"experiment_id": experiment_id, "rows": rows, "phase": phase, "group": group}
+
+
+@router.post("/experiments/{experiment_id}/analyze", response_model=ExperimentResultRead)
+def analyze_experiment(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    experiment = get_experiment_or_404(db, experiment_id, tenant_id)
+    return ExperimentService().analyze(db, experiment)
+
+
+@router.get("/experiments/{experiment_id}/result", response_model=ExperimentResultRead)
+def get_experiment_result(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    experiment = get_experiment_or_404(db, experiment_id, tenant_id)
+    return ExperimentService().latest_result(db, experiment)
 
 
 @router.get("/shops/{shop_id}/report")
-def export_report(shop_id: str, format: str = Query("html", pattern="^(html|csv)$"), db: Session = Depends(get_db)):
-    shop = get_shop_or_404(db, shop_id)
+def export_report(shop_id: str, format: str = Query("html", pattern="^(html|csv)$"), db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    shop = get_shop_or_404(db, shop_id, tenant_id)
     service = ReportService()
     if format == "csv":
-        return Response(service.build_strategy_csv(db, shop_id), media_type="text/csv; charset=utf-8")
+        return Response(service.build_strategy_csv(db, shop_id, tenant_id), media_type="text/csv; charset=utf-8")
     return Response(service.build_html(db, shop), media_type="text/html; charset=utf-8")
 
 
 @router.delete("/shops/{shop_id}/data")
-def delete_shop_data(shop_id: str, db: Session = Depends(get_db)):
-    shop = get_shop_or_404(db, shop_id)
-    DataUploadService().delete_shop_data(db, shop)
-    return {"shop_id": shop_id, "status": "deleted"}
+def delete_shop_data(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    shop = get_shop_or_404(db, shop_id, tenant_id)
+    return DataUploadService().delete_shop_data(db, shop)
