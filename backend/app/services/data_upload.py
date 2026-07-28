@@ -144,6 +144,8 @@ class DataUploadService:
 
     def _replace_source_rows(self, db: Session, shop: models.Shop, upload_id: str, files: dict[str, Path]) -> None:
         for file_type, model in FILE_TYPE_TO_MODEL.items():
+            if file_type not in files:
+                continue
             frame = read_csv_flexible(files[file_type])
             records = records_from_dataframe(frame)
             for raw in records:

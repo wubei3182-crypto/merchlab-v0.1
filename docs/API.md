@@ -12,7 +12,7 @@ FastAPI启动后，交互式文档位于：
 | POST | `/api/shops` | 创建店铺，可选择载入演示数据 |
 | GET | `/api/shops` | 店铺列表 |
 | GET | `/api/shops/{shop_id}` | 店铺详情 |
-| POST | `/api/shops/{shop_id}/uploads` | 上传三份CSV并校验 |
+| POST | `/api/shops/{shop_id}/uploads` | 上传SKU经营CSV、成本CSV并校验；退款评价CSV可选 |
 | GET | `/api/uploads/{upload_id}/validation` | 查看校验结果 |
 | POST | `/api/shops/{shop_id}/analysis` | 启动经营分析 |
 | GET | `/api/analysis/{analysis_id}/status` | 查看分析任务状态 |
@@ -28,7 +28,7 @@ FastAPI启动后，交互式文档位于：
 | POST | `/api/experiments/{experiment_id}/start` | 启动实验 |
 | POST | `/api/experiments/{experiment_id}/stop` | 停止实验 |
 | POST | `/api/experiments/{experiment_id}/results/manual` | 手工录入实验结果 |
-| POST | `/api/experiments/{experiment_id}/data` | 上传实验期SKU经营数据 |
+| POST | `/api/experiments/{experiment_id}/data?phase=baseline|treatment&group=target|control` | 上传实验期标准SKU经营CSV |
 | POST | `/api/experiments/{experiment_id}/analyze` | 自动计算实验复盘 |
 | GET | `/api/experiments/{experiment_id}/result` | 查看实验复盘 |
 | DELETE | `/api/shops/{shop_id}/data` | 删除店铺业务数据 |
@@ -56,3 +56,10 @@ X-Tenant-ID: local-dev
 ```
 
 该批次必须属于当前 shop 和 tenant，且校验状态为 `validated`。
+
+## 关键口径
+
+- 退款损失率统一为 `refund_amount / (paid_amount + platform_subsidy_amount)`。
+- 缺少有效采购成本的SKU返回 `profit_status="cost_missing"`，贡献利润、贡献利润率和单件贡献利润为 `null`。
+- L1数据只开放基础毛利信息，不生成贡献利润、库存、限价等完整诊断；L2开放贡献利润、推广和退款；L3开放完整诊断。
+- 实验数据上传可使用标准SKU经营CSV，后端复用店铺成本表和主分析利润口径计算实验指标。

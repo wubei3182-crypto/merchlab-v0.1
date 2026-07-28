@@ -28,11 +28,13 @@ const tabs = [
 
 type Tab = (typeof tabs)[number][0];
 
-function money(value: number | undefined) {
-  return new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 0 }).format(value || 0);
+function money(value: number | null | undefined) {
+  if (value == null || Number.isNaN(value)) return "无法计算";
+  return new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 0 }).format(value);
 }
 
-function pct(value: number | undefined) {
+function pct(value: number | null | undefined) {
+  if (value == null || Number.isNaN(value)) return "无法计算";
   return `${((value || 0) * 100).toFixed(1)}%`;
 }
 
@@ -155,7 +157,7 @@ export default function MerchLabApp() {
         category: String(form.get("category") || "家清纸品"),
         use_demo_data: false
       });
-      setNotice("店铺已创建，请上传三份CSV。");
+      setNotice("店铺已创建，请上传经营和成本CSV；退款评价CSV可选。");
       await refreshShops();
       setSelectedShop(shop);
       setActiveTab("import");
@@ -449,12 +451,12 @@ function ImportView({
   return (
     <div className="grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
       <Panel>
-        <h2 className="mb-4 text-xl font-semibold">上传三份CSV</h2>
+        <h2 className="mb-4 text-xl font-semibold">上传CSV</h2>
         <p className="mb-4 text-sm leading-6 text-muted">当前店铺：{selectedShop?.name || "未选择"}</p>
         <form className="grid gap-4" onSubmit={uploadFiles}>
           <label className="grid gap-2 text-sm">SKU经营汇总CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="sku_operations" accept=".csv" required /></label>
           <label className="grid gap-2 text-sm">SKU成本CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="sku_costs" accept=".csv" required /></label>
-          <label className="grid gap-2 text-sm">退款评价CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="refunds_reviews" accept=".csv" required /></label>
+          <label className="grid gap-2 text-sm">退款评价CSV（可选）<input className="rounded-ui border border-line bg-white p-2" type="file" name="refunds_reviews" accept=".csv" /></label>
           <button className="h-11 rounded-ui bg-brand text-white" type="submit" disabled={!selectedShop}>上传并校验</button>
           <button className="h-11 rounded-ui border border-brand bg-emerald-50 text-brandDark disabled:opacity-50" type="button" onClick={runAnalysis} disabled={!validation?.can_start_analysis}>
             启动经营分析
@@ -628,9 +630,9 @@ function SkuView({
                   <td><Pill className={tone(sku.sku_segment)}>{sku.sku_segment}</Pill></td>
                   <td>{sku.risk_type}</td>
                   <td>{money(sku.net_sales_revenue)}</td>
-                  <td>{money(sku.contribution_profit)}</td>
+                  <td>{sku.profit_status === "calculated" ? money(sku.contribution_profit) : "成本缺失"}</td>
                   <td>{pct(sku.contribution_margin)}</td>
-                  <td>{money(sku.unit_contribution_profit)}</td>
+                  <td>{sku.profit_status === "calculated" ? money(sku.unit_contribution_profit) : "成本缺失"}</td>
                   <td>{sku.ad_roas.toFixed(2)}</td>
                   <td>{pct(sku.refund_loss_rate)}</td>
                   <td>{sku.inventory_days.toFixed(1)}</td>
@@ -646,7 +648,7 @@ function SkuView({
             <h2 className="mb-4 text-xl font-semibold">{selectedSku.sku_code} 详情</h2>
             <div className="grid gap-3 sm:grid-cols-3">
               <Metric label="收入" value={money(selectedSku.net_sales_revenue)} helper="净销售收入" />
-              <Metric label="预计贡献利润" value={money(selectedSku.contribution_profit)} helper={`区间 ${money(selectedSku.contribution_profit_lower || selectedSku.contribution_profit)}—${money(selectedSku.contribution_profit_upper || selectedSku.contribution_profit)}`} />
+              <Metric label="预计贡献利润" value={selectedSku.profit_status === "calculated" ? money(selectedSku.contribution_profit) : "成本缺失"} helper={selectedSku.profit_status === "calculated" ? `区间 ${money(selectedSku.contribution_profit_lower || selectedSku.contribution_profit)}—${money(selectedSku.contribution_profit_upper || selectedSku.contribution_profit)}` : "成本缺失，暂无法计算利润"} />
               <Metric label="库存" value={`${selectedSku.inventory_days.toFixed(1)}天`} helper={selectedSku.risk_type} />
             </div>
             {skuDetail?.costs?.[0] ? (
@@ -843,6 +845,7 @@ function ExperimentForm({ strategies, selectedStrategy, createExperiment }: { st
 function ExperimentView({ experiments }: { experiments: Experiment[] }) {
   const [selectedExperimentId, setSelectedExperimentId] = useState(experiments[0]?.id || "");
   const [resultText, setResultText] = useState("");
+  const [uploadText, setUploadText] = useState("");
   async function submitManualResult(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedExperimentId) return;
@@ -851,6 +854,23 @@ function ExperimentView({ experiments }: { experiments: Experiment[] }) {
     await api.manualExperimentResult(selectedExperimentId, payload);
     const result = await api.experimentResult(selectedExperimentId);
     setResultText(`建议：${result.recommendation}｜样本量：${result.sample_size}｜核心指标变化：${result.core_metric_change ?? "-"}｜${result.uncertainty}`);
+  }
+  async function submitExperimentData(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedExperimentId) return;
+    const form = new FormData(event.currentTarget);
+    const uploadForm = new FormData();
+    const file = form.get("file");
+    if (file instanceof File) uploadForm.append("file", file);
+    const phase = String(form.get("phase") || "treatment");
+    const group = String(form.get("group") || "target");
+    const upload = await api.uploadExperimentData(selectedExperimentId, uploadForm, phase, group);
+    setUploadText(`已上传 ${upload.rows} 行实验数据：${upload.phase}/${upload.group}`);
+  }
+  async function analyzeSelectedExperiment() {
+    if (!selectedExperimentId) return;
+    const result = await api.analyzeExperiment(selectedExperimentId);
+    setResultText(`建议：${result.recommendation}｜样本量：${result.sample_size}｜净效果：${result.net_effect ?? "-"}｜${result.uncertainty}`);
   }
   return (
     <div className="grid gap-5">
@@ -869,6 +889,31 @@ function ExperimentView({ experiments }: { experiments: Experiment[] }) {
           </div>
         ) : <EmptyState text="暂无实验。请从策略机会池创建第一个前后对比或对照SKU实验。" />}
       </Panel>
+      {experiments.length ? (
+        <Panel>
+          <h2 className="mb-4 text-xl font-semibold">上传实验期数据并自动复盘</h2>
+          <p className="mb-3 text-sm text-muted">可上传标准SKU经营汇总CSV。系统会复用店铺成本表和主分析利润口径，不要求CSV自带贡献利润字段。</p>
+          <form className="grid gap-3 md:grid-cols-5" onSubmit={submitExperimentData}>
+            <select className="h-10 rounded-ui border border-line px-3" value={selectedExperimentId} onChange={(event) => setSelectedExperimentId(event.target.value)}>
+              {experiments.map((experiment) => <option key={experiment.id} value={experiment.id}>{experiment.name}</option>)}
+            </select>
+            <select className="h-10 rounded-ui border border-line px-3" name="phase" defaultValue="treatment">
+              <option value="baseline">基线数据</option>
+              <option value="treatment">实验期数据</option>
+            </select>
+            <select className="h-10 rounded-ui border border-line px-3" name="group" defaultValue="target">
+              <option value="target">实验SKU</option>
+              <option value="control">对照SKU</option>
+            </select>
+            <input className="h-10 rounded-ui border border-line px-3" name="file" type="file" accept=".csv" required />
+            <button className="h-10 rounded-ui bg-brand px-4 text-white" type="submit">上传实验数据</button>
+          </form>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button className="rounded-ui border border-brand bg-emerald-50 px-4 py-2 text-sm text-brandDark" onClick={analyzeSelectedExperiment}>启动实验分析</button>
+            <span className="text-sm text-muted">{uploadText || "上传基线、实验期和对照数据后可生成复盘。"}</span>
+          </div>
+        </Panel>
+      ) : null}
       {experiments.length ? (
         <Panel>
           <h2 className="mb-4 text-xl font-semibold">手工录入实验结果与复盘</h2>

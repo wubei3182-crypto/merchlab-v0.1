@@ -63,7 +63,7 @@ class CostResolver:
                 continue
             mode = str(candidates.iloc[-1].get("cost_mode") or "fixed").lower()
             if mode == "batch":
-                cost_values = self._batch_cost(candidates)
+                cost_values = self._batch_cost_for_date(sku_ops, sku_costs, op["stat_date"])
             elif mode == "supplier":
                 same_day = candidates[candidates["effective_date"] == candidates["effective_date"].max()]
                 cost_values = self._supplier_cost(same_day)
@@ -75,27 +75,67 @@ class CostResolver:
     def _single_cost(self, row: pd.Series) -> dict:
         mode = str(row.get("cost_mode") or "fixed").lower()
         unit = self._num(row.get("unit_purchase_cost"))
-        low = self._num(row.get("cost_lower_bound")) or unit
-        high = self._num(row.get("cost_upper_bound")) or unit
+        range_low = self._num(row.get("cost_lower_bound"))
+        range_high = self._num(row.get("cost_upper_bound"))
+        has_unit = unit > 0
+        has_range = range_low > 0 and range_high > 0
+        if not has_unit and not has_range:
+            return self._missing_cost_values()
+        low = range_low if has_range else unit
+        high = range_high if has_range else unit
         if mode == "range":
-            estimated = unit or (low + high) / 2
+            estimated = unit if has_unit else (low + high) / 2
             confidence = "medium"
         else:
-            estimated = unit or (low + high) / 2
+            estimated = unit if has_unit else (low + high) / 2
             low = estimated if low == 0 else low
             high = estimated if high == 0 else high
             confidence = "high"
         return self._cost_payload(row, estimated, low, high, confidence)
 
-    def _batch_cost(self, candidates: pd.DataFrame) -> dict:
-        valid = candidates[pd.to_numeric(candidates["batch_quantity"], errors="coerce").fillna(0) > 0]
-        if valid.empty:
-            return self._single_cost(candidates.iloc[-1])
-        qty = pd.to_numeric(valid["batch_quantity"], errors="coerce").fillna(0)
-        unit = pd.to_numeric(valid["unit_purchase_cost"], errors="coerce").fillna(0)
-        weighted = float((qty * unit).sum() / qty.sum()) if qty.sum() else float(unit.iloc[-1])
-        row = valid.iloc[-1]
-        return self._cost_payload(row, weighted, weighted, weighted, "high")
+    def _batch_cost_for_date(self, sku_ops: pd.DataFrame, sku_costs: pd.DataFrame, stat_date: pd.Timestamp) -> dict:
+        batches = sku_costs[sku_costs["cost_mode"].astype(str).str.lower() == "batch"].sort_values("effective_date")
+        batches = batches[pd.to_numeric(batches["batch_quantity"], errors="coerce").fillna(0) > 0]
+        if batches.empty:
+            candidates = sku_costs[sku_costs["effective_date"] <= stat_date]
+            return self._single_cost(candidates.iloc[-1]) if not candidates.empty else self._missing_cost_values()
+
+        ops = sku_ops.sort_values("stat_date").copy()
+        batch_index = 0
+        stock_qty = 0.0
+        stock_cost = 0.0
+        current_unit_cost: float | None = None
+        last_row = batches.iloc[0]
+
+        for _, op in ops.iterrows():
+            op_date = op["stat_date"]
+            while batch_index < len(batches) and batches.iloc[batch_index]["effective_date"] <= op_date:
+                batch = batches.iloc[batch_index]
+                qty = self._num(batch.get("batch_quantity"))
+                unit = self._num(batch.get("unit_purchase_cost"))
+                if qty > 0 and unit > 0:
+                    stock_cost += qty * unit
+                    stock_qty += qty
+                    current_unit_cost = stock_cost / stock_qty if stock_qty else unit
+                    last_row = batch
+                batch_index += 1
+
+            if pd.Timestamp(op_date) == pd.Timestamp(stat_date):
+                if current_unit_cost is None:
+                    return self._missing_cost_values()
+                return self._cost_payload(last_row, current_unit_cost, current_unit_cost, current_unit_cost, "high")
+
+            units_sold = max(self._num(op.get("units_sold")), 0.0)
+            if current_unit_cost is not None and units_sold > 0:
+                issue_qty = min(units_sold, stock_qty)
+                stock_qty -= issue_qty
+                stock_cost -= issue_qty * current_unit_cost
+                if stock_qty <= 1e-9:
+                    stock_qty = 0.0
+                    stock_cost = 0.0
+                current_unit_cost = stock_cost / stock_qty if stock_qty > 0 else current_unit_cost
+
+        return self._missing_cost_values()
 
     def _supplier_cost(self, rows: pd.DataFrame) -> dict:
         if len(rows) <= 1:
@@ -113,6 +153,7 @@ class CostResolver:
             "product_cost_high_unit": high,
             "cost_confidence": confidence,
             "cost_mode": str(row.get("cost_mode") or "fixed"),
+            "profit_status": "calculated",
         }
         for column in NUMERIC_DEFAULTS:
             if column in {"unit_purchase_cost", "cost_lower_bound", "cost_upper_bound", "batch_quantity"}:
@@ -129,11 +170,12 @@ class CostResolver:
     @staticmethod
     def _missing_cost_values() -> dict:
         values = {
-            "product_cost_estimated_unit": 0.0,
-            "product_cost_low_unit": 0.0,
-            "product_cost_high_unit": 0.0,
+            "product_cost_estimated_unit": pd.NA,
+            "product_cost_low_unit": pd.NA,
+            "product_cost_high_unit": pd.NA,
             "cost_confidence": "missing",
             "cost_mode": "missing",
+            "profit_status": "cost_missing",
         }
         for column in NUMERIC_DEFAULTS:
             if column not in {"unit_purchase_cost", "cost_lower_bound", "cost_upper_bound", "batch_quantity"}:

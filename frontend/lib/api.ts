@@ -59,19 +59,20 @@ export type Sku = {
   sku_code: string;
   sku_name: string;
   net_sales_revenue: number;
-  contribution_profit: number;
+  contribution_profit?: number | null;
   contribution_profit_lower?: number | null;
   contribution_profit_upper?: number | null;
-  contribution_margin: number;
+  contribution_margin?: number | null;
   contribution_margin_lower?: number | null;
   contribution_margin_upper?: number | null;
-  unit_contribution_profit: number;
+  unit_contribution_profit?: number | null;
   ad_roas: number;
   refund_loss_rate: number;
   inventory_days: number;
   sku_segment: string;
   risk_type: string;
   cost_confidence: string;
+  profit_status: string;
   raw: Record<string, unknown>;
 };
 
@@ -182,6 +183,8 @@ export const api = {
   startExperiment: (experimentId: string) => request<Experiment>(`/api/experiments/${experimentId}/start`, { method: "POST" }),
   stopExperiment: (experimentId: string) => request<Experiment>(`/api/experiments/${experimentId}/stop`, { method: "POST" }),
   manualExperimentResult: (experimentId: string, payload: Record<string, unknown>) => request<{ result: Record<string, unknown> }>(`/api/experiments/${experimentId}/results/manual`, { method: "POST", body: JSON.stringify(payload) }),
+  uploadExperimentData: (experimentId: string, form: FormData, phase: string, group: string) => request<{ rows: number; phase: string; group: string }>(`/api/experiments/${experimentId}/data?phase=${phase}&group=${group}`, { method: "POST", body: form }),
+  analyzeExperiment: (experimentId: string) => request<ExperimentResult>(`/api/experiments/${experimentId}/analyze`, { method: "POST" }),
   experimentResult: (experimentId: string) => request<ExperimentResult>(`/api/experiments/${experimentId}/result`),
   deleteData: (shopId: string) => request<{ status: string }>(`/api/shops/${shopId}/data`, { method: "DELETE" }),
   reportUrl: (shopId: string, format = "html") => `${API_BASE}/api/shops/${shopId}/report?format=${format}`

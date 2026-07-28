@@ -22,6 +22,15 @@ def f(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def f_none(value: Any) -> float | None:
+    try:
+        if pd.isna(value):
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class AnalysisEngineService:
     """Deterministic V0.1 engine.
 
@@ -79,8 +88,14 @@ class AnalysisEngineService:
         return pd.DataFrame([row.raw for row in rows])
 
     def _calculate_daily_metrics(self, ops: pd.DataFrame, costs: pd.DataFrame) -> pd.DataFrame:
+        completeness_level = self._infer_completeness(ops, costs)
         data = self.cost_resolver.resolve_daily_costs(ops, costs)
         data["stat_date"] = pd.to_datetime(data["stat_date"], errors="coerce")
+        nullable_cost_columns = {
+            "product_cost_estimated_unit",
+            "product_cost_low_unit",
+            "product_cost_high_unit",
+        }
         for column in [
             "paid_amount",
             "platform_subsidy_amount",
@@ -109,13 +124,19 @@ class AnalysisEngineService:
             "sales_limit_price",
         ]:
             if column not in data.columns:
-                data[column] = 0
-            data[column] = pd.to_numeric(data[column], errors="coerce").fillna(0)
+                data[column] = pd.NA if column in nullable_cost_columns else 0
+            data[column] = pd.to_numeric(data[column], errors="coerce")
+            if column not in nullable_cost_columns:
+                data[column] = data[column].fillna(0)
+        if "profit_status" not in data.columns:
+            data["profit_status"] = "calculated"
+        data.loc[data["product_cost_estimated_unit"].isna(), "profit_status"] = "cost_missing"
 
         data["net_sales_revenue"] = data["paid_amount"] + data["platform_subsidy_amount"] - data["refund_amount"]
         data["product_cost"] = data["units_sold"] * data["product_cost_estimated_unit"]
         data["product_cost_low"] = data["units_sold"] * data["product_cost_low_unit"]
         data["product_cost_high"] = data["units_sold"] * data["product_cost_high_unit"]
+        data["gross_profit"] = data["net_sales_revenue"] - data["product_cost"]
         data["packaging_cost"] = data["units_sold"] * data["packaging_cost_per_unit"]
         data["shipping_cost"] = data["units_sold"] * data["shipping_cost_per_unit"]
         data["platform_fee"] = (data["paid_amount"] + data["platform_subsidy_amount"]) * data["platform_fee_rate"]
@@ -141,10 +162,50 @@ class AnalysisEngineService:
         data["contribution_margin_upper"] = data["contribution_profit_upper"] / data["net_sales_revenue"].replace(0, pd.NA)
         data["unit_contribution_profit"] = data["contribution_profit"] / data["units_sold"].replace(0, pd.NA)
         data["ad_roas"] = data["ad_attributed_sales"] / data["ad_spend"].replace(0, pd.NA)
-        data["refund_loss_rate"] = data["refund_amount"] / data["paid_amount"].replace(0, pd.NA)
+        data["refund_loss_rate"] = data["refund_amount"] / (data["paid_amount"] + data["platform_subsidy_amount"]).replace(0, pd.NA)
         data["visitor_conversion_rate"] = data["paid_buyers"] / data["visitors"].replace(0, pd.NA)
         data["avg_selling_price"] = data["paid_amount"] / data["units_sold"].replace(0, pd.NA)
-        return data.fillna(0)
+        non_contribution_mask = (data["profit_status"] == "cost_missing") | (completeness_level == "L1")
+        profit_columns = [
+            "contribution_profit",
+            "contribution_profit_lower",
+            "contribution_profit_upper",
+            "expected_contribution_profit",
+            "contribution_margin",
+            "contribution_margin_lower",
+            "contribution_margin_upper",
+            "unit_contribution_profit",
+        ]
+        data.loc[non_contribution_mask, profit_columns] = pd.NA
+        if completeness_level == "L1":
+            data.loc[data["profit_status"] != "cost_missing", "profit_status"] = "basic_profit_only"
+        data.attrs["completeness_level"] = completeness_level
+        data.attrs["available_rules"] = self._available_rules_for_level(completeness_level)
+        return data
+
+    @staticmethod
+    def _infer_completeness(ops: pd.DataFrame, costs: pd.DataFrame) -> str:
+        ops_cols = set(ops.columns)
+        cost_cols = set(costs.columns)
+        has_cost_estimate = "unit_purchase_cost" in cost_cols or {"cost_lower_bound", "cost_upper_bound"}.issubset(cost_cols)
+        l1_ok = {"stat_date", "sku_code", "sku_name", "units_sold", "paid_amount"}.issubset(ops_cols) and has_cost_estimate
+        l2_missing = ({"refund_amount", "ad_spend"} - ops_cols) | ({"platform_fee_rate", "shipping_cost_per_unit", "packaging_cost_per_unit"} - cost_cols)
+        l3_missing = ({"impressions", "clicks", "visitors", "paid_buyers", "current_inventory"} - ops_cols) | ({"lead_time_days", "min_allowed_price"} - cost_cols)
+        if l1_ok and not l2_missing and not l3_missing:
+            return "L3"
+        if l1_ok and not l2_missing:
+            return "L2"
+        if l1_ok:
+            return "L1"
+        return "blocked"
+
+    @staticmethod
+    def _available_rules_for_level(level: str) -> set[str]:
+        if level == "L3":
+            return {"R001", "R002", "R003", "R004", "R006", "R007", "R008", "R009"}
+        if level == "L2":
+            return {"R001", "R002", "R003", "R004", "R006"}
+        return set()
 
     def _build_sku_summary(self, daily: pd.DataFrame, costs: pd.DataFrame) -> pd.DataFrame:
         grouped = daily.groupby(["sku_code"], as_index=False).agg(
@@ -161,10 +222,10 @@ class AnalysisEngineService:
             packaging_cost=("packaging_cost", "sum"),
             shipping_cost=("shipping_cost", "sum"),
             platform_fee=("platform_fee", "sum"),
-            contribution_profit=("contribution_profit", "sum"),
-            contribution_profit_lower=("contribution_profit_lower", "sum"),
-            contribution_profit_upper=("contribution_profit_upper", "sum"),
-            expected_contribution_profit=("expected_contribution_profit", "sum"),
+            contribution_profit=("contribution_profit", lambda value: value.sum(min_count=1)),
+            contribution_profit_lower=("contribution_profit_lower", lambda value: value.sum(min_count=1)),
+            contribution_profit_upper=("contribution_profit_upper", lambda value: value.sum(min_count=1)),
+            expected_contribution_profit=("expected_contribution_profit", lambda value: value.sum(min_count=1)),
             current_inventory=("current_inventory", "last"),
             lead_time_days=("lead_time_days", "last"),
             min_allowed_price=("min_allowed_price", "last"),
@@ -176,7 +237,7 @@ class AnalysisEngineService:
         grouped["contribution_margin_upper"] = grouped["contribution_profit_upper"] / grouped["net_sales_revenue"].replace(0, pd.NA)
         grouped["unit_contribution_profit"] = grouped["contribution_profit"] / grouped["units_sold"].replace(0, pd.NA)
         grouped["ad_roas"] = grouped["ad_attributed_sales"] / grouped["ad_spend"].replace(0, pd.NA)
-        grouped["refund_loss_rate"] = grouped["refund_amount"] / grouped["paid_amount"].replace(0, pd.NA)
+        grouped["refund_loss_rate"] = grouped["refund_amount"] / (grouped["paid_amount"] + grouped["platform_subsidy_amount"]).replace(0, pd.NA)
         grouped["daily_units_sold"] = grouped["units_sold"] / max(int(daily["stat_date"].nunique()), 1)
         grouped["inventory_days"] = grouped["current_inventory"] / grouped["daily_units_sold"].replace(0, pd.NA)
 
@@ -184,7 +245,11 @@ class AnalysisEngineService:
         segments = []
         risks = []
         for _, row in grouped.iterrows():
-            if row["contribution_profit"] < 0 and row["units_sold"] >= units_quantile:
+            profit_missing = pd.isna(row["contribution_profit"]) or row.get("cost_confidence") == "missing"
+            if profit_missing:
+                segments.append("成本缺失")
+                risks.append("成本缺失")
+            elif row["contribution_profit"] < 0 and row["units_sold"] >= units_quantile:
                 segments.append("高销量亏损")
                 risks.append("利润风险")
             elif row["inventory_days"] > 90:
@@ -203,17 +268,52 @@ class AnalysisEngineService:
         grouped["risk_type"] = risks
         confidence = daily.groupby("sku_code")["cost_confidence"].agg(lambda values: "low" if "low" in set(values) or "missing" in set(values) else ("medium" if "medium" in set(values) else "high"))
         grouped["cost_confidence"] = grouped["sku_code"].map(confidence).fillna("missing")
-        return grouped.fillna(0)
+        profit_status = daily.groupby("sku_code")["profit_status"].agg(lambda values: "cost_missing" if "cost_missing" in set(values) else "basic_profit_only" if "basic_profit_only" in set(values) else "calculated")
+        grouped["profit_status"] = grouped["sku_code"].map(profit_status).fillna("cost_missing")
+        fill_columns = [
+            "units_sold",
+            "order_count",
+            "net_sales_revenue",
+            "paid_amount",
+            "platform_subsidy_amount",
+            "ad_spend",
+            "ad_attributed_sales",
+            "refund_amount",
+            "product_cost",
+            "packaging_cost",
+            "shipping_cost",
+            "platform_fee",
+            "current_inventory",
+            "lead_time_days",
+            "min_allowed_price",
+            "avg_selling_price",
+            "ad_roas",
+            "refund_loss_rate",
+            "daily_units_sold",
+            "inventory_days",
+        ]
+        for column in fill_columns:
+            if column in grouped.columns:
+                grouped[column] = grouped[column].fillna(0)
+        return grouped
 
     def _detect_diagnoses(self, daily: pd.DataFrame, sku_summary: pd.DataFrame, costs: pd.DataFrame, refunds: pd.DataFrame) -> list[dict]:
         diagnoses: list[dict] = []
-        diagnoses.extend(self._detect_sales_up_profit_down(daily))
-        diagnoses.extend(self._detect_high_volume_loss(sku_summary, self._period_label(daily)))
-        diagnoses.extend(self._detect_ad_efficiency(daily))
-        diagnoses.extend(self._detect_refund_abnormal(daily, refunds))
-        diagnoses.extend(self._detect_discount_profit_risk(daily))
-        diagnoses.extend(self._detect_inventory_risks(sku_summary))
-        diagnoses.extend(self._detect_limit_price_conversion(daily, costs))
+        available_rules = daily.attrs.get("available_rules", {"R001", "R002", "R003", "R004", "R006", "R007", "R008", "R009"})
+        if "R001" in available_rules:
+            diagnoses.extend(self._detect_sales_up_profit_down(daily))
+        if "R002" in available_rules:
+            diagnoses.extend(self._detect_high_volume_loss(sku_summary, self._period_label(daily)))
+        if "R003" in available_rules:
+            diagnoses.extend(self._detect_ad_efficiency(daily))
+        if "R004" in available_rules:
+            diagnoses.extend(self._detect_refund_abnormal(daily, refunds))
+        if "R006" in available_rules:
+            diagnoses.extend(self._detect_discount_profit_risk(daily))
+        if "R007" in available_rules or "R008" in available_rules:
+            diagnoses.extend(self._detect_inventory_risks(sku_summary, available_rules))
+        if "R009" in available_rules:
+            diagnoses.extend(self._detect_limit_price_conversion(daily, costs))
         context_by_sku = sku_summary.set_index("sku_code").to_dict(orient="index") if not sku_summary.empty else {}
         for item in diagnoses:
             item["sku_context"] = context_by_sku.get(item["sku_code"], {})
@@ -233,9 +333,15 @@ class AnalysisEngineService:
             return 0.0
         return (current - previous) / abs(previous)
 
+    @staticmethod
+    def _has_calculated_profit(frame: pd.DataFrame) -> bool:
+        return not frame.empty and bool((frame.get("profit_status") == "calculated").any()) and frame["contribution_profit"].notna().any()
+
     def _detect_sales_up_profit_down(self, daily: pd.DataFrame) -> list[dict]:
         out = []
         for sku in daily["sku_code"].unique():
+            if not self._has_calculated_profit(daily[daily["sku_code"] == sku]):
+                continue
             best: tuple[float, WindowComparison, float, float, float] | None = None
             for window in self.scanner.scan(daily, sku, window_days=8, minimum_rows=6):
                 current, previous = window.current_frame, window.previous_frame
@@ -263,7 +369,7 @@ class AnalysisEngineService:
         units_threshold = summary["units_sold"].quantile(0.6)
         out = []
         for _, row in summary.iterrows():
-            if row["units_sold"] >= units_threshold and row["contribution_profit"] < 0:
+            if row.get("profit_status") == "calculated" and row["units_sold"] >= units_threshold and row["contribution_profit"] < 0:
                 out.append(self._diagnosis(
                     "R002", row["sku_code"], "高销量但贡献利润为负", "高", period_label,
                     "SKU销量较高，但采购、物流和推广成本共同导致贡献利润为负。",
@@ -277,6 +383,8 @@ class AnalysisEngineService:
     def _detect_ad_efficiency(self, daily: pd.DataFrame) -> list[dict]:
         out = []
         for sku in daily["sku_code"].unique():
+            if not self._has_calculated_profit(daily[daily["sku_code"] == sku]):
+                continue
             best: tuple[float, WindowComparison, float, float, float, float] | None = None
             for window in self.scanner.scan(daily, sku, window_days=8, minimum_rows=6):
                 current, previous = window.current_frame, window.previous_frame
@@ -284,8 +392,8 @@ class AnalysisEngineService:
                 prev_roas = previous["ad_attributed_sales"].sum() / max(previous["ad_spend"].sum(), 1)
                 roas_change = self._change(cur_roas, prev_roas)
                 ad_change = self._change(current["ad_spend"].sum(), previous["ad_spend"].sum())
-                cur_margin = current["contribution_profit"].sum() / max(current["net_sales_revenue"].sum(), 1)
-                prev_margin = previous["contribution_profit"].sum() / max(previous["net_sales_revenue"].sum(), 1)
+                cur_margin = current["contribution_profit"].sum(skipna=True) / max(current["net_sales_revenue"].sum(), 1)
+                prev_margin = previous["contribution_profit"].sum(skipna=True) / max(previous["net_sales_revenue"].sum(), 1)
                 if roas_change <= -0.25 and ad_change >= 0.25:
                     score = abs(roas_change) + ad_change
                     if best is None or score > best[0]:
@@ -315,8 +423,8 @@ class AnalysisEngineService:
             best: tuple[float, WindowComparison, float, float] | None = None
             for window in self.scanner.scan(daily, sku, window_days=10, minimum_rows=7):
                 current, previous = window.current_frame, window.previous_frame
-                cur_loss = current["refund_amount"].sum() / max(current["paid_amount"].sum(), 1)
-                prev_loss = previous["refund_amount"].sum() / max(previous["paid_amount"].sum(), 1)
+                cur_loss = current["refund_amount"].sum() / max((current["paid_amount"] + current["platform_subsidy_amount"]).sum(), 1)
+                prev_loss = previous["refund_amount"].sum() / max((previous["paid_amount"] + previous["platform_subsidy_amount"]).sum(), 1)
                 if cur_loss >= prev_loss * 2 and cur_loss - prev_loss >= 0.02:
                     score = (cur_loss - prev_loss) + cur_loss
                     if best is None or score > best[0]:
@@ -346,13 +454,15 @@ class AnalysisEngineService:
     def _detect_discount_profit_risk(self, daily: pd.DataFrame) -> list[dict]:
         out = []
         for sku in daily["sku_code"].unique():
+            if not self._has_calculated_profit(daily[daily["sku_code"] == sku]):
+                continue
             best: tuple[float, WindowComparison, float, float, float] | None = None
             for window in self.scanner.scan(daily, sku, window_days=5, minimum_rows=4):
                 current, previous = window.current_frame, window.previous_frame
                 units_change = self._change(current["units_sold"].sum(), previous["units_sold"].sum())
                 profit_change = self._change(current["contribution_profit"].sum(), previous["contribution_profit"].sum())
-                cur_unit_profit = current["contribution_profit"].sum() / max(current["units_sold"].sum(), 1)
-                prev_unit_profit = previous["contribution_profit"].sum() / max(previous["units_sold"].sum(), 1)
+                cur_unit_profit = current["contribution_profit"].sum(skipna=True) / max(current["units_sold"].sum(), 1)
+                prev_unit_profit = previous["contribution_profit"].sum(skipna=True) / max(previous["units_sold"].sum(), 1)
                 unit_change = self._change(cur_unit_profit, prev_unit_profit)
                 if units_change >= 0.1 and unit_change <= -0.2 and profit_change <= -0.2:
                     score = units_change + abs(unit_change) + abs(profit_change)
@@ -371,14 +481,14 @@ class AnalysisEngineService:
             ))
         return out
 
-    def _detect_inventory_risks(self, summary: pd.DataFrame) -> list[dict]:
+    def _detect_inventory_risks(self, summary: pd.DataFrame, available_rules: set[str]) -> list[dict]:
         out = []
         max_date = None
         if "last_stat_date" in summary.columns:
             max_date = pd.to_datetime(summary["last_stat_date"], errors="coerce").max()
         window = str(max_date.date()) if pd.notna(max_date) else "数据最新日期"
         for _, row in summary.iterrows():
-            if row["inventory_days"] > 90:
+            if "R007" in available_rules and row["inventory_days"] > 90:
                 out.append(self._diagnosis(
                     "R007", row["sku_code"], "库存积压", "中高", window,
                     "月末库存远高于当前销售速度对应的合理库存，资金占用风险较高。",
@@ -387,7 +497,7 @@ class AnalysisEngineService:
                     ["暂停补货", "测试组合销售和关联销售", "开展限定库存清理活动并保护贡献利润"],
                     confidence=0.9,
                 ))
-            if row["inventory_days"] < row["lead_time_days"] * 1.2:
+            if "R008" in available_rules and row["inventory_days"] < row["lead_time_days"] * 1.2:
                 out.append(self._diagnosis(
                     "R008", row["sku_code"], "缺货风险", "高", window,
                     "月末可售库存低于采购提前期内的预计需求，存在断货风险。",
@@ -503,17 +613,17 @@ class AnalysisEngineService:
         }
         kpis = {
             "net_sales_revenue": round(float(summary["net_sales_revenue"].sum()), 2),
-            "contribution_profit": round(float(summary["contribution_profit"].sum()), 2),
-            "contribution_margin": round(float(summary["contribution_profit"].sum() / max(summary["net_sales_revenue"].sum(), 1)), 4),
+            "contribution_profit": round(float(summary["contribution_profit"].sum(skipna=True)), 2),
+            "contribution_margin": round(float(summary["contribution_profit"].sum(skipna=True) / max(summary.loc[summary["contribution_profit"].notna(), "net_sales_revenue"].sum(), 1)), 4),
             "ad_spend": round(float(summary["ad_spend"].sum()), 2),
             "refund_amount": round(float(summary["refund_amount"].sum()), 2),
             "order_count": int(summary["order_count"].sum()),
-            "loss_sku_count": int((summary["contribution_profit"] < 0).sum()),
+            "loss_sku_count": int((summary["contribution_profit"].fillna(0) < 0).sum()),
             "inventory_risk_sku_count": int(((summary["inventory_days"] > 90) | (summary["inventory_days"] < summary["lead_time_days"] * 1.2)).sum()),
         }
         trend = daily.groupby("stat_date", as_index=False).agg(
             net_sales_revenue=("net_sales_revenue", "sum"),
-            contribution_profit=("contribution_profit", "sum"),
+            contribution_profit=("contribution_profit", lambda value: value.sum(min_count=1)),
             ad_spend=("ad_spend", "sum"),
             refund_amount=("refund_amount", "sum"),
             order_count=("order_count", "sum"),
@@ -556,19 +666,20 @@ class AnalysisEngineService:
                 sku_code=str(row["sku_code"]),
                 sku_name=str(row["sku_name"]),
                 net_sales_revenue=f(row["net_sales_revenue"]),
-                contribution_profit=f(row["contribution_profit"]),
-                contribution_profit_lower=f(row.get("contribution_profit_lower")),
-                contribution_profit_upper=f(row.get("contribution_profit_upper")),
-                contribution_margin=f(row["contribution_margin"]),
-                contribution_margin_lower=f(row.get("contribution_margin_lower")),
-                contribution_margin_upper=f(row.get("contribution_margin_upper")),
-                unit_contribution_profit=f(row["unit_contribution_profit"]),
+                contribution_profit=f_none(row["contribution_profit"]),
+                contribution_profit_lower=f_none(row.get("contribution_profit_lower")),
+                contribution_profit_upper=f_none(row.get("contribution_profit_upper")),
+                contribution_margin=f_none(row["contribution_margin"]),
+                contribution_margin_lower=f_none(row.get("contribution_margin_lower")),
+                contribution_margin_upper=f_none(row.get("contribution_margin_upper")),
+                unit_contribution_profit=f_none(row["unit_contribution_profit"]),
                 ad_roas=f(row["ad_roas"]),
                 refund_loss_rate=f(row["refund_loss_rate"]),
                 inventory_days=f(row["inventory_days"]),
                 sku_segment=str(row["sku_segment"]),
                 risk_type=str(row["risk_type"]),
                 cost_confidence=str(row.get("cost_confidence", "high")),
+                profit_status=str(row.get("profit_status", "calculated")),
                 raw=raw,
             ))
 

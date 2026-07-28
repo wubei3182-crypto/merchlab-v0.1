@@ -12,6 +12,7 @@
 - `backend/`：FastAPI、Pydantic、Pandas、SQLAlchemy 后端。
 - 数据库模型：`backend/app/models.py`，包含 shops、data_uploads、analysis_runs、sku_daily_metrics、sku_costs、refund_events、sku_analysis_results、diagnoses、strategy_candidates、experiments、experiment_metrics、experiment_results。
 - 第二轮修复新增：`ExperimentData`、`AnalysisRun.upload_batch_id`、SKU利润区间字段、策略模板字段和实验结果接口。
+- 第三轮修复新增：`profit_status`、缺成本利润空值、真正移动加权batch成本、L1/L2/L3规则降级、实验CSV复用主利润口径、指标方向配置和统一退款损失率分母。
 - 服务层：数据校验、CSV上传、经营分析、策略候选、实验、报告导出。
 - 测试代码：`backend/tests/`。
 - 模拟数据：`sample_data/sku_operations.csv`、`sample_data/sku_costs.csv`、`sample_data/refunds_reviews.csv`。
@@ -26,7 +27,7 @@
 
 1. 创建店铺。
 2. 进入演示店铺。
-3. 上传 SKU 经营汇总、成本、退款评价 CSV。
+3. 上传 SKU 经营汇总、成本 CSV，退款评价 CSV 可选。
 4. 查看数据校验结果。
 5. 启动经营分析。
 6. 查看经营总览。
@@ -34,7 +35,7 @@
 8. 查看结构化诊断。
 9. 比较策略候选。
 10. 选择指定策略并创建前后对比或对照SKU实验。
-11. 手工录入实验结果并查看复盘。
+11. 上传实验数据或手工录入实验结果并查看复盘。
 12. 导出 HTML 报告或策略 CSV。
 
 ## 验证结果
@@ -49,9 +50,9 @@ node scripts/qa_screenshots.mjs
 
 结果：
 
-- 后端测试：22 passed, 0 failed。
+- 后端测试：29 passed, 0 failed。
 - 前端生产构建：通过。
-- Playwright 页面验证：通过，覆盖演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、手工结果复盘、报告页和移动端首页。
+- Playwright 页面验证：通过，覆盖演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、实验CSV上传、自动实验分析、手工结果复盘、报告页和移动端首页。
 - 桌面端控制台错误：0。
 - 移动端控制台错误：0。
 
@@ -73,6 +74,8 @@ node scripts/qa_screenshots.mjs
 - 报告HTML已对店铺、SKU、诊断和策略文本转义。
 - 删除店铺业务数据时会同步删除 `storage/uploads/{shop_id}`。
 - 所有接口使用 `X-Tenant-ID` 做开发期租户隔离，默认 `local-dev`。
+- `X-Tenant-ID` 仍是开发期逻辑隔离，不等同生产身份认证；公网多商家使用前需要接入真实认证。
+- 缺成本SKU的贡献利润、利润率和单件利润返回 `null`，前端显示“成本缺失”。
 
 ## 第二轮验收状态
 
@@ -94,5 +97,14 @@ node scripts/qa_screenshots.mjs
 16. 数据不完整时支持L1/L2/L3降级：已完成，`DataValidationService`。
 17. Docker和.env路径正确：已完成，`.env`根目录读取，Docker挂载`./storage:/app/storage`。
 18. GitHub Actions通过：部分完成，已新增`.github/workflows/ci.yml`，需要推送后由GitHub运行确认。
-19. 所有测试通过：已完成，本地 `22 passed`，前端 build 通过。
+19. 所有测试通过：已完成，本地 `29 passed, 47 warnings in 17.51s`，前端 build 通过。
 20. README、API文档和完成报告已更新：已完成。
+
+## 第三轮阻断项修复状态
+
+1. 缺成本SKU不得按0计算利润：已完成，`test_missing_cost_sku_profit_is_null_and_excluded_from_store_profit`。
+2. batch成本真正移动加权平均并扣减销量：已完成，`test_batch_cost_uses_moving_weighted_average_after_first_batch_sold_out`。
+3. L1/L2/L3逻辑冲突修复：已完成，`test_range_only_cost_and_missing_refund_file_allow_l1_without_inventory_or_limit_diagnoses`。
+4. 实验CSV自动分析复用主利润口径：已完成，`test_standard_experiment_csv_reuses_profit_calculation`。
+5. 实验决策按净效果、指标方向和样本量判断：已完成，`test_control_sku_negative_net_effect_cannot_expand`、`test_metric_direction_and_sample_size_for_manual_results`。
+6. 退款损失率统一为 `refund_amount / (paid_amount + platform_subsidy_amount)`：已完成，`test_refund_loss_rate_uses_paid_plus_platform_subsidy_denominator`。

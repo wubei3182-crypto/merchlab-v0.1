@@ -101,19 +101,20 @@ class SkuRead(BaseModel):
     sku_code: str
     sku_name: str
     net_sales_revenue: float
-    contribution_profit: float
+    contribution_profit: float | None = None
     contribution_profit_lower: float | None = None
     contribution_profit_upper: float | None = None
-    contribution_margin: float
+    contribution_margin: float | None = None
     contribution_margin_lower: float | None = None
     contribution_margin_upper: float | None = None
-    unit_contribution_profit: float
+    unit_contribution_profit: float | None = None
     ad_roas: float
     refund_loss_rate: float
     inventory_days: float
     sku_segment: str
     risk_type: str
     cost_confidence: str = "high"
+    profit_status: str = "calculated"
     raw: dict[str, Any]
 
     model_config = {"from_attributes": True}

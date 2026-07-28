@@ -9,7 +9,7 @@
 结果：
 
 ```text
-22 passed, 32 warnings in 12.62s
+29 passed, 47 warnings in 17.51s
 ```
 
 覆盖范围：
@@ -31,6 +31,13 @@
 - tenant隔离和跨店铺策略测试
 - 原始CSV删除测试
 - HTML报告转义测试
+- 缺成本SKU利润为空且不计入店铺总利润测试
+- batch批次售完后的移动加权平均成本测试
+- range-only成本和无退款文件的L1分析测试
+- 标准经营CSV上传实验后的利润自动计算测试
+- 对照SKU负净效果决策测试
+- 指标方向和样本量测试
+- 退款损失率平台补贴分母测试
 
 主要验收点：
 
@@ -40,6 +47,10 @@
 - tenant之间看板、店铺和实验数据隔离。
 - 删除店铺业务数据后看板不可访问，原始CSV文件夹同步删除。
 - HTML报告对外部内容进行转义。
+- 缺少有效成本的SKU显示为成本缺失，不再按0成本计算利润。
+- batch成本按库存池扣减销量后计算移动加权平均。
+- L1不会生成库存或限价诊断。
+- 实验CSV复用主分析利润口径，自动分析结果持久化非0样本量。
 
 前端构建：
 
@@ -72,7 +83,19 @@ screenshots:
 - 点击指定可执行策略后实验表单自动回填目标SKU；
 - 创建前后对比实验；
 - 创建对照SKU实验；
+- 上传实验基线和实验期经营CSV；
+- 启动实验自动分析；
 - 手工录入实验结果并生成复盘；
 - 报告导出页加载；
 - 移动端首页无严重布局错误；
 - 桌面端和移动端控制台无error。
+
+第三轮新增验收测试对应函数：
+
+- `test_missing_cost_sku_profit_is_null_and_excluded_from_store_profit`
+- `test_batch_cost_uses_moving_weighted_average_after_first_batch_sold_out`
+- `test_range_only_cost_and_missing_refund_file_allow_l1_without_inventory_or_limit_diagnoses`
+- `test_standard_experiment_csv_reuses_profit_calculation`
+- `test_control_sku_negative_net_effect_cannot_expand`
+- `test_metric_direction_and_sample_size_for_manual_results`
+- `test_refund_loss_rate_uses_paid_plus_platform_subsidy_denominator`

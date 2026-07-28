@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.schemas import ExperimentCreate, ExperimentUpdate, ManualExperimentResultCreate
-from app.services.io import read_csv_flexible, records_from_dataframe
+from app.services.analysis_engine import AnalysisEngineService
+from app.services.io import records_from_dataframe
 
 
 METRIC_ALIASES = {
@@ -24,6 +25,14 @@ METRIC_ALIASES = {
     "ad_roas": "ad_roas",
     "单件贡献利润": "unit_contribution_profit",
     "unit_contribution_profit": "unit_contribution_profit",
+}
+
+METRIC_DEFINITIONS = {
+    "contribution_profit": {"direction": "higher", "kind": "sum", "minimum_sample": 20},
+    "visitor_conversion_rate": {"direction": "higher", "kind": "ratio", "numerator": "paid_buyers", "denominator": "visitors", "minimum_sample": 20},
+    "refund_loss_rate": {"direction": "lower", "kind": "ratio", "numerator": "refund_amount", "denominator": "sales_with_subsidy", "minimum_sample": 20},
+    "ad_roas": {"direction": "higher", "kind": "ratio", "numerator": "ad_attributed_sales", "denominator": "ad_spend", "minimum_sample": 20},
+    "unit_contribution_profit": {"direction": "higher", "kind": "ratio", "numerator": "contribution_profit", "denominator": "units_sold", "minimum_sample": 20},
 }
 
 
@@ -96,6 +105,8 @@ class ExperimentService:
             profit_before=payload.baseline_contribution_profit,
             profit_after=payload.treatment_contribution_profit,
             sample_size=payload.baseline_orders + payload.treatment_orders,
+            core_metric=METRIC_ALIASES.get(experiment.core_metric, experiment.core_metric),
+            guard_metric=METRIC_ALIASES.get(experiment.guardrail_metric, experiment.guardrail_metric),
         )
         metric_values = {**payload.model_dump(), **result}
         record = models.ExperimentResult(
@@ -153,7 +164,7 @@ class ExperimentService:
         frame = pd.DataFrame([item.raw | {"phase": item.phase, "group": item.group} for item in records])
         if frame.empty:
             return self._empty_result(experiment, "实验数据为空。")
-        result = self._analyze_frame(experiment, frame)
+        result = self._analyze_frame(db, experiment, frame)
         db.add(models.ExperimentResult(
             shop_id=experiment.shop_id,
             tenant_id=experiment.tenant_id,
@@ -206,22 +217,27 @@ class ExperimentService:
         if not exists:
             raise HTTPException(status_code=404, detail="SKU不存在。")
 
-    def _analyze_frame(self, experiment: models.Experiment, frame: pd.DataFrame) -> dict:
+    def _analyze_frame(self, db: Session, experiment: models.Experiment, frame: pd.DataFrame) -> dict:
         metric = METRIC_ALIASES.get(experiment.core_metric, experiment.core_metric)
         guard = METRIC_ALIASES.get(experiment.guardrail_metric, experiment.guardrail_metric)
-        self._ensure_metrics(frame)
+        frame = self._prepare_experiment_metrics(db, experiment, frame)
         if experiment.method == "control_sku":
             target = self._phase_values(frame[(frame["group"] == "target") | (frame["sku_code"].astype(str) == experiment.target_sku)], metric, guard)
             control = self._phase_values(frame[(frame["group"] == "control") | (frame["sku_code"].astype(str) == str(experiment.control_sku))], metric, guard)
-            base = self._decision(*target[:5], sample_size=target[5])
+            base = self._decision(*target[:6], sample_size=target[6], core_metric=metric, guard_metric=guard)
+            target_effect = self._safe_change(target[1], target[0])
             control_effect = self._safe_change(control[1], control[0])
-            base["net_effect"] = base["core_metric_change_rate"] - control_effect if base["core_metric_change_rate"] is not None else None
+            target_guard_effect = self._safe_change(target[3], target[2])
+            control_guard_effect = self._safe_change(control[3], control[2])
+            base["net_effect"] = target_effect - control_effect if target_effect is not None and control_effect is not None else None
+            net_guard = target_guard_effect - control_guard_effect if target_guard_effect is not None and control_guard_effect is not None else None
+            base.update(self._recommendation(base["net_effect"], net_guard, target[5], metric, guard))
             base["uncertainty"] = "对照SKU实验属于准实验，不等同随机A/B测试；净效果为实验SKU变化减去对照SKU同期变化。"
             return base
         values = self._phase_values(frame, metric, guard)
-        return self._decision(*values[:5], sample_size=values[5])
+        return self._decision(*values[:6], sample_size=values[6], core_metric=metric, guard_metric=guard)
 
-    def _phase_values(self, frame: pd.DataFrame, metric: str, guard: str) -> tuple[float, float, float, float, float, int]:
+    def _phase_values(self, frame: pd.DataFrame, metric: str, guard: str) -> tuple[float, float, float, float, float, float, int]:
         baseline = frame[frame["phase"] == "baseline"]
         treatment = frame[frame["phase"] == "treatment"]
         return (
@@ -229,31 +245,20 @@ class ExperimentService:
             self._metric_value(treatment, metric),
             self._metric_value(baseline, guard),
             self._metric_value(treatment, guard),
-            float(treatment["contribution_profit"].sum() - baseline["contribution_profit"].sum()) if "contribution_profit" in frame.columns else 0.0,
+            float(baseline["contribution_profit"].sum(skipna=True)) if "contribution_profit" in frame.columns else 0.0,
+            float(treatment["contribution_profit"].sum(skipna=True)) if "contribution_profit" in frame.columns else 0.0,
             int(pd.to_numeric(frame.get("order_count", 0), errors="coerce").fillna(0).sum()),
         )
 
-    def _decision(self, core_before: float, core_after: float, guard_before: float, guard_after: float, profit_before: float, profit_after: float = 0.0, sample_size: int = 0) -> dict:
+    def _decision(self, core_before: float, core_after: float, guard_before: float, guard_after: float, profit_before: float, profit_after: float = 0.0, sample_size: int = 0, core_metric: str = "contribution_profit", guard_metric: str = "refund_loss_rate") -> dict:
         core_change = core_after - core_before
         core_rate = self._safe_change(core_after, core_before)
         guard_change = guard_after - guard_before
         guard_rate = self._safe_change(guard_after, guard_before)
-        profit_change = profit_after - profit_before if profit_after else profit_before
-        if sample_size < 20:
-            recommendation = "inconclusive"
-            sufficiency = "insufficient"
-        elif core_change > 0 and guard_change <= 0:
-            recommendation = "expand"
-            sufficiency = "sufficient"
-        elif core_change > 0 and guard_change > 0:
-            recommendation = "adjust"
-            sufficiency = "sufficient"
-        elif core_change < 0:
-            recommendation = "stop"
-            sufficiency = "sufficient"
-        else:
-            recommendation = "continue"
-            sufficiency = "partial"
+        profit_change = profit_after - profit_before
+        decision = self._recommendation(core_change, guard_change, sample_size, core_metric, guard_metric)
+        recommendation = decision["recommendation"]
+        sufficiency = decision["data_sufficiency"]
         return {
             "core_metric_change": core_change,
             "core_metric_change_rate": core_rate,
@@ -261,18 +266,34 @@ class ExperimentService:
             "guardrail_metric_change_rate": guard_rate,
             "contribution_profit_change": profit_change,
             "net_effect": core_rate,
+            "sample_size": sample_size,
             "data_sufficiency": sufficiency,
             "recommendation": recommendation,
             "uncertainty": "该复盘基于V0.1规则计算，未进行随机分流和统计显著性检验。",
             "next_step": {"expand": "扩大到更多SKU或更长周期。", "adjust": "保留有效动作并修正护栏风险。", "stop": "停止该策略并复盘原因。", "continue": "延长观察周期。", "inconclusive": "补充样本后重新判断。"}[recommendation],
         }
 
+    def _recommendation(self, core_delta: float | None, guard_delta: float | None, sample_size: int, core_metric: str, guard_metric: str) -> dict:
+        minimum_sample = max(METRIC_DEFINITIONS.get(core_metric, {}).get("minimum_sample", 20), METRIC_DEFINITIONS.get(guard_metric, {}).get("minimum_sample", 20))
+        if sample_size < minimum_sample or core_delta is None:
+            return {"recommendation": "inconclusive", "data_sufficiency": "insufficient"}
+        core_improved = self._is_improved(core_delta, core_metric)
+        core_worse = self._is_worse(core_delta, core_metric)
+        guard_worse = self._is_worse(guard_delta or 0.0, guard_metric)
+        if core_improved and not guard_worse:
+            return {"recommendation": "expand", "data_sufficiency": "sufficient"}
+        if core_improved and guard_worse:
+            return {"recommendation": "adjust", "data_sufficiency": "sufficient"}
+        if core_worse:
+            return {"recommendation": "stop", "data_sufficiency": "sufficient"}
+        return {"recommendation": "continue", "data_sufficiency": "partial"}
+
     def _result_payload(self, experiment: models.Experiment, values: dict) -> dict:
         return {
             "experiment_id": experiment.id,
             "status": experiment.status,
             "method": experiment.method,
-            "sample_size": int(values.get("baseline_orders", 0) or values.get("treatment_orders", 0) or values.get("sample_size", 0) or 0),
+            "sample_size": int(values.get("sample_size", 0) or (values.get("baseline_orders", 0) or 0) + (values.get("treatment_orders", 0) or 0) or 0),
             **{key: values.get(key) for key in ("core_metric_change", "core_metric_change_rate", "guardrail_metric_change", "guardrail_metric_change_rate", "contribution_profit_change", "net_effect", "data_sufficiency", "recommendation", "uncertainty", "next_step")},
         }
 
@@ -294,7 +315,7 @@ class ExperimentService:
                 frame[column] = 0
             frame[column] = pd.to_numeric(frame[column], errors="coerce").fillna(0)
         frame["visitor_conversion_rate"] = frame["paid_buyers"] / frame["visitors"].replace(0, pd.NA)
-        frame["refund_loss_rate"] = frame["refund_amount"] / frame["paid_amount"].replace(0, pd.NA)
+        frame["refund_loss_rate"] = frame["refund_amount"] / (frame["paid_amount"] + frame["platform_subsidy_amount"]).replace(0, pd.NA)
         frame["ad_roas"] = frame["ad_attributed_sales"] / frame["ad_spend"].replace(0, pd.NA)
         frame["unit_contribution_profit"] = frame["contribution_profit"] / frame["units_sold"].replace(0, pd.NA)
         frame.fillna(0, inplace=True)
@@ -302,9 +323,34 @@ class ExperimentService:
     def _metric_value(self, frame: pd.DataFrame, metric: str) -> float:
         if frame.empty or metric not in frame.columns:
             return 0.0
-        if metric in {"contribution_profit", "order_count"}:
+        definition = METRIC_DEFINITIONS.get(metric, {"kind": "sum"})
+        if definition["kind"] == "sum":
             return float(pd.to_numeric(frame[metric], errors="coerce").fillna(0).sum())
-        return float(pd.to_numeric(frame[metric], errors="coerce").fillna(0).mean())
+        numerator = str(definition["numerator"])
+        denominator = str(definition["denominator"])
+        denominator_series = frame["paid_amount"] + frame["platform_subsidy_amount"] if denominator == "sales_with_subsidy" else frame.get(denominator, 0)
+        denom = float(pd.to_numeric(denominator_series, errors="coerce").fillna(0).sum())
+        if denom == 0:
+            return 0.0
+        return float(pd.to_numeric(frame.get(numerator, 0), errors="coerce").fillna(0).sum() / denom)
+
+    def _prepare_experiment_metrics(self, db: Session, experiment: models.Experiment, frame: pd.DataFrame) -> pd.DataFrame:
+        costs = pd.DataFrame([row.raw for row in db.query(models.SkuCost).filter_by(shop_id=experiment.shop_id, tenant_id=experiment.tenant_id).all()])
+        calculated = AnalysisEngineService()._calculate_daily_metrics(frame.copy(), costs) if not costs.empty else frame.copy()
+        if "phase" not in calculated.columns:
+            calculated["phase"] = frame["phase"].values
+        if "group" not in calculated.columns:
+            calculated["group"] = frame["group"].values
+        self._ensure_metrics(calculated)
+        return calculated
+
+    @staticmethod
+    def _is_improved(delta: float, metric: str) -> bool:
+        return delta > 0 if METRIC_DEFINITIONS.get(metric, {}).get("direction") != "lower" else delta < 0
+
+    @staticmethod
+    def _is_worse(delta: float, metric: str) -> bool:
+        return delta < 0 if METRIC_DEFINITIONS.get(metric, {}).get("direction") != "lower" else delta > 0
 
     @staticmethod
     def _safe_change(after: float, before: float) -> float | None:

@@ -2,6 +2,12 @@
 
 ## 修复内容
 
+- 第三轮补丁：缺成本SKU利润返回null并标记`profit_status=cost_missing`，不再按0成本计算。
+- 第三轮补丁：batch成本改为扣减销量后的移动加权平均。
+- 第三轮补丁：L1/L2/L3完整度真正控制诊断规则，range-only成本和无退款文件可进入L1。
+- 第三轮补丁：实验CSV上传复用主分析成本解析和利润口径，前端增加实验数据上传与自动分析入口。
+- 第三轮补丁：实验决策按指标方向和对照SKU净效果生成建议，样本量持久化为前后订单量之和。
+- 第三轮补丁：退款损失率统一为 `refund_amount / (paid_amount + platform_subsidy_amount)`。
 - 将诊断规则从固定日期改为动态滚动窗口扫描，支持日期整体平移后继续识别8个核心问题。
 - 新增成本解析服务，按 `sku_code + effective_date <= stat_date` 匹配成本，支持 fixed、range、batch移动加权平均、supplier不确定性和 settlement 返利区分。
 - 统一平台费基数为 `paid_amount + platform_subsidy_amount`。
@@ -19,7 +25,7 @@
 
 ```text
 /Users/beibeibei/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m pytest backend/tests -q
-22 passed, 32 warnings in 12.62s
+29 passed, 47 warnings in 17.51s
 
 cd frontend && npm run build
 Compiled successfully
@@ -29,7 +35,7 @@ consoleMessages: []
 mobileMessages: []
 ```
 
-Playwright覆盖：演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、手工结果复盘、报告页和移动端首页。
+Playwright覆盖：演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、实验CSV上传、自动实验分析、手工结果复盘、报告页和移动端首页。
 
 ## 未完成项
 
@@ -41,4 +47,5 @@ Playwright覆盖：演示店铺、看板、SKU详情、策略对比、指定策�
 
 - `POST /api/shops/{shop_id}/analysis` 现在必须传入 `{ "upload_batch_id": "..." }`。
 - 数据库模型新增字段和 `experiment_data` 表；旧 SQLite 开发库需重建或迁移。
+- 数据库模型新增 `SkuAnalysisResult.profit_status`，并允许贡献利润相关字段为 `NULL`。
 - 所有接口按 `X-Tenant-ID` 过滤，未传时默认 `local-dev`。

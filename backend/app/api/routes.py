@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
+from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app import models
@@ -88,7 +89,7 @@ def upload_data(
     shop_id: str,
     sku_operations: UploadFile = File(...),
     sku_costs: UploadFile = File(...),
-    refunds_reviews: UploadFile = File(...),
+    refunds_reviews: UploadFile | None = File(None),
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_current_tenant),
 ):
@@ -99,7 +100,7 @@ def upload_data(
         {
             "sku_operations": (sku_operations.filename or "sku_operations.csv", sku_operations.file),
             "sku_costs": (sku_costs.filename or "sku_costs.csv", sku_costs.file),
-            "refunds_reviews": (refunds_reviews.filename or "refunds_reviews.csv", refunds_reviews.file),
+            **({"refunds_reviews": (refunds_reviews.filename or "refunds_reviews.csv", refunds_reviews.file)} if refunds_reviews else {}),
         },
     )
     return UploadRead(
@@ -174,7 +175,10 @@ def list_skus(
     if sku_segment:
         query = query.filter(models.SkuAnalysisResult.sku_segment == sku_segment)
     sort_column = getattr(models.SkuAnalysisResult, sort_by, models.SkuAnalysisResult.contribution_profit)
-    query = query.order_by(sort_column.desc() if order == "desc" else sort_column.asc())
+    if sort_by in {"contribution_profit", "contribution_margin", "unit_contribution_profit"}:
+        query = query.order_by(case((models.SkuAnalysisResult.profit_status == "calculated", 0), else_=1), sort_column.desc() if order == "desc" else sort_column.asc())
+    else:
+        query = query.order_by(sort_column.desc() if order == "desc" else sort_column.asc())
     return query.all()
 
 

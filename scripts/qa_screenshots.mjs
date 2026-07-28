@@ -62,6 +62,19 @@ await page.getByRole("columnheader", { name: "对照SKU" }).waitFor({ timeout: 1
 
 await page.getByRole("button", { name: "实验中心" }).click();
 await page.getByText("实验中心").last().waitFor({ timeout: 15000 });
+const experimentCsv = path.resolve(process.cwd(), "sample_data/sku_operations.csv");
+await page.locator('select[name="phase"]').selectOption("baseline");
+await page.locator('select[name="group"]').selectOption("target");
+await page.locator('input[name="file"]').setInputFiles(experimentCsv);
+await page.getByRole("button", { name: "上传实验数据" }).click();
+await page.getByText("已上传").waitFor({ timeout: 15000 });
+await page.locator('select[name="phase"]').selectOption("treatment");
+await page.locator('select[name="group"]').selectOption("target");
+await page.locator('input[name="file"]').setInputFiles(experimentCsv);
+await page.getByRole("button", { name: "上传实验数据" }).click();
+await page.getByText("已上传").waitFor({ timeout: 15000 });
+await page.getByRole("button", { name: "启动实验分析" }).click();
+await page.getByText("净效果").waitFor({ timeout: 15000 });
 await page.getByPlaceholder("实验前核心指标").fill("1000");
 await page.getByPlaceholder("实验后核心指标").fill("1200");
 await page.getByPlaceholder("实验前护栏指标").fill("0.05");
