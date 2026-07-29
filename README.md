@@ -168,6 +168,101 @@ Docker上传目录统一挂载为：
 ./storage:/app/storage
 ```
 
+### Vercel + Railway公网演示部署
+
+推荐用 Railway 部署 FastAPI 后端，用 Vercel 部署 Next.js 前端。该方案面向作品集、面试展示和受控用户测试，不适合作为真实多商家生产环境。
+
+#### Railway后端
+
+在 Railway 新建项目，从 GitHub 导入：
+
+```text
+wubei3182-crypto/merchlab-v0.1
+```
+
+选择分支：
+
+```text
+release/v0.1.1-public-demo
+```
+
+项目根目录保持仓库根目录。仓库已包含 `railway.json`，配置如下：
+
+- 构建命令：`pip install -r requirements.txt`
+- 启动命令：`uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT`
+- 健康检查：`/health`
+
+创建 Railway Volume，并挂载到：
+
+```text
+/app/data
+```
+
+Railway 环境变量建议设置：
+
+```text
+APP_VERSION=0.1.1
+PUBLIC_DEMO_MODE=true
+DATABASE_URL=sqlite:////app/data/merchlab.db
+STORAGE_PATH=/app/data/uploads
+DEMO_DATA_RETENTION_HOURS=24
+MAX_UPLOAD_MB=5
+MAX_UPLOAD_ROWS=5000
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+```
+
+部署完成后访问：
+
+```text
+https://你的Railway后端域名/health
+```
+
+应返回：
+
+```json
+{
+  "status": "ok",
+  "database": "connected",
+  "version": "0.1.1",
+  "environment": "public-demo"
+}
+```
+
+公网演示模式会关闭 `/docs`、`/redoc` 和 OpenAPI 地址，并隐藏内部错误细节。
+
+#### Vercel前端
+
+在 Vercel 导入同一 GitHub 仓库，关键设置：
+
+```text
+Root Directory: frontend
+Framework Preset: Next.js
+```
+
+前端环境变量：
+
+```text
+NEXT_PUBLIC_API_BASE=https://你的Railway后端域名
+```
+
+部署完成后，回到 Railway 更新后端 CORS：
+
+```text
+CORS_ORIGINS=https://你的Vercel域名,http://localhost:3000,http://127.0.0.1:3000
+```
+
+#### 公网验收步骤
+
+1. 打开 Vercel 前端首页。
+2. 点击“一键体验演示店铺”。
+3. 确认页面展示“演示数据”标识。
+4. 查看经营总览、风险SKU、诊断中心和策略机会池。
+5. 创建演示实验并查看预置实验复盘。
+6. 访问 Railway `/health`，确认数据库连接正常。
+7. 测试“立即删除测试数据”和“重置演示店铺”。
+
+公网演示版上传入口仅用于模板测试。请勿上传真实订单、客户信息、供应商报价、手机号、地址或其他敏感经营数据。
+
 ## 数据库迁移说明
 
 本项目当前没有引入 Alembic。第二轮修复新增了 `upload_batch_id`、SKU利润区间、策略扩展字段和 `experiment_data` 表；第三轮修复新增了 `sku_analysis_results.profit_status`，并允许贡献利润、贡献利润率、单件贡献利润为空；第四轮修复新增了 SKU 基础毛利字段和实验分析批次字段。开发环境最简单方式是停止服务后重建 SQLite：

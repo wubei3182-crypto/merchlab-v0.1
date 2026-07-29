@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
@@ -13,11 +14,20 @@ from app.services.data_upload import DataUploadService
 from app.services.experiment import ExperimentService
 
 
+logger = logging.getLogger(__name__)
+
+
 class DemoService:
     def __init__(self) -> None:
         self.settings = get_settings()
 
     def get_or_create_demo_shop(self, db: Session, tenant_id: str, session_id: str) -> models.Shop:
+        try:
+            self.cleanup_expired_demo_data(db)
+        except Exception:
+            logger.warning("Failed to cleanup expired demo data before demo entry", exc_info=True)
+            db.rollback()
+
         existing = (
             db.query(models.Shop)
             .filter_by(tenant_id=tenant_id, demo_session_id=session_id, is_demo=True)

@@ -132,6 +132,40 @@ def test_expired_demo_cleanup_deletes_database_and_files(client, monkeypatch):
         assert db.query(models.DataUpload).filter_by(shop_id=shop_id).count() == 0
 
 
+def test_demo_entry_auto_cleans_expired_shop_and_files(client, monkeypatch):
+    monkeypatch.setattr(routes.settings, "public_demo_mode", True)
+    with SessionLocal() as db:
+        expired = models.Shop(
+            tenant_id="demo-session-new-user",
+            demo_session_id="expired-session",
+            name="过期演示店铺",
+            platform="pinduoduo",
+            category="家清纸品",
+            is_demo=True,
+            is_temporary=True,
+            expires_at=datetime.now(timezone.utc) - timedelta(hours=2),
+            status="analyzed",
+        )
+        db.add(expired)
+        db.commit()
+        db.refresh(expired)
+        expired_shop_id = expired.id
+
+    expired_dir = routes.settings.upload_dir / expired_shop_id / "old-batch"
+    expired_dir.mkdir(parents=True, exist_ok=True)
+    (expired_dir / "sku_operations.csv").write_text("sku_code\nPAPER-OLD\n", encoding="utf-8")
+
+    response = client.post("/api/demo/shop", headers={"X-Demo-Session-ID": "new-user-session"})
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["shop"]["id"] != expired_shop_id
+    assert payload["shop"]["status"] == "analyzed"
+    with SessionLocal() as db:
+        assert db.query(models.Shop).filter_by(id=expired_shop_id).first() is None
+    assert not (routes.settings.upload_dir / expired_shop_id).exists()
+
+
 def test_analytics_event_is_written_without_raw_upload_content(client):
     shop = create_shop(client)
     response = client.post(
