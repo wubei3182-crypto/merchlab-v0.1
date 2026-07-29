@@ -21,6 +21,7 @@ V0.1 支持通过 CSV 独立运行，不接 ERP、不接抖店 API、不执行�
 - pytest自动测试。
 - 第二轮修复：动态滚动窗口诊断、按生效日期解析成本、成本区间、batch移动加权成本、策略模板库、实验复盘、tenant隔离、HTML报告转义、上传批次绑定分析。
 - 第三轮修复：缺成本SKU利润返回空值并排除出店铺贡献利润，batch成本按库存出入库计算移动加权平均，L1/L2/L3按字段完整度关闭不可用诊断，实验CSV复用主分析成本与利润口径，对照SKU实验按净效果给出结论，退款损失率统一使用含平台补贴分母。
+- 合并前第四轮修复：对照SKU实验使用正确样本量字段；L1看板和SKU详情展示基础毛利；实验从策略继承分析批次并只使用对应批次成本。
 
 ## 未实现功能
 
@@ -40,8 +41,8 @@ V0.1 支持通过 CSV 独立运行，不接 ERP、不接抖店 API、不执行�
 5. 成本按 `sku_code + effective_date <= stat_date` 匹配。`range` 成本输出利润区间；`batch` 成本按已生效批次入库和当日销量出库维护移动加权平均；`expected_rebate_per_unit` 只进入预计利润，不进入确定性贡献利润。
 6. SKU缺少有效采购成本时，`contribution_profit`、`contribution_margin`、`unit_contribution_profit` 返回空值，`profit_status=cost_missing`。该SKU不计入店铺贡献利润总额，也不参与利润类异常诊断；页面只展示收入、销量、订单等非利润指标。
 7. 退款损失率统一为 `refund_amount / (paid_amount + platform_subsidy_amount)`，主分析、SKU汇总、诊断和实验分析共用该口径。
-8. 数据完整度分为 L1/L2/L3：L1 只开放基础毛利；L2 开放贡献利润、推广和退款；L3 开放库存、转化和限价诊断。缺字段不会通过补 0 继续生成完整诊断。
-9. 实验CSV自动分析复用主分析的成本解析与利润计算服务。对照SKU实验按“实验SKU前后变化 - 对照SKU同期变化”的净效果生成最终建议。
+8. 数据完整度分为 L1/L2/L3：L1 只开放基础毛利，并返回 `gross_profit`、`gross_margin`、`unit_gross_profit`；L2 开放贡献利润、推广和退款；L3 开放库存、转化和限价诊断。缺字段不会通过补 0 继续生成完整诊断。
+9. 实验CSV自动分析复用主分析的成本解析与利润计算服务。实验从所选策略继承 `analysis_run_id` 与 `upload_batch_id`，只使用该分析批次的成本。对照SKU实验按“实验SKU前后变化 - 对照SKU同期变化”的净效果生成最终建议。
 10. 开发期租户隔离通过请求头 `X-Tenant-ID` 实现，默认 `local-dev`。这是本地开发和演示用的逻辑隔离，不等同生产身份认证，不建议直接用于公网多商家敏感数据。
 
 ## 本地运行
@@ -86,8 +87,8 @@ python3 -m pytest backend/tests -q
 
 当前结果：
 
-- 测试数量：29
-- 通过数量：29
+- 测试数量：34
+- 通过数量：34
 - 失败数量：0
 
 ## 项目结构
@@ -136,7 +137,7 @@ Docker上传目录统一挂载为：
 
 ## 数据库迁移说明
 
-本项目当前没有引入 Alembic。第二轮修复新增了 `upload_batch_id`、SKU利润区间、策略扩展字段和 `experiment_data` 表；第三轮修复新增了 `sku_analysis_results.profit_status`，并允许贡献利润、贡献利润率、单件贡献利润为空。开发环境最简单方式是停止服务后重建 SQLite：
+本项目当前没有引入 Alembic。第二轮修复新增了 `upload_batch_id`、SKU利润区间、策略扩展字段和 `experiment_data` 表；第三轮修复新增了 `sku_analysis_results.profit_status`，并允许贡献利润、贡献利润率、单件贡献利润为空；第四轮修复新增了 SKU 基础毛利字段和实验分析批次字段。开发环境最简单方式是停止服务后重建 SQLite：
 
 ```bash
 npm run init-db

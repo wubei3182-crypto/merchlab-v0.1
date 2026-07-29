@@ -5,7 +5,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from app import models
+from app.database import SessionLocal
 from app.services.cost_resolver import CostResolver
+from app.services.experiment import ExperimentService
 from conftest import analyzed_shop, create_shop
 
 
@@ -202,3 +205,254 @@ def test_refund_loss_rate_uses_paid_plus_platform_subsidy_denominator(client, sa
     assert run.status_code == 200, run.text
     sku = client.get(f"/api/shops/{shop['id']}/skus/SUBSIDY-1").json()["sku"]
     assert sku["refund_loss_rate"] == pytest.approx(0.10, abs=0.01)
+
+
+def test_control_experiment_uses_target_sample_size_not_treatment_profit(client):
+    db = SessionLocal()
+    experiment = models.Experiment(
+        shop_id="sample-shop",
+        tenant_id="local-dev",
+        name="样本量下标实验",
+        hypothesis="验证样本量下标。",
+        method="control_sku",
+        target_sku="TARGET",
+        control_sku="CONTROL",
+        start_date="2026-07-01",
+        end_date="2026-07-08",
+        core_metric="转化率",
+        guardrail_metric="退款损失率",
+        stop_condition="样本不足停止。",
+    )
+    frame = pd.DataFrame([
+        {"phase": "baseline", "group": "target", "sku_code": "TARGET", "order_count": 50, "paid_buyers": 50, "visitors": 100, "paid_amount": 1000, "refund_amount": 0, "contribution_profit": 0},
+        {"phase": "treatment", "group": "target", "sku_code": "TARGET", "order_count": 50, "paid_buyers": 60, "visitors": 100, "paid_amount": 1000, "refund_amount": 0, "contribution_profit": 5},
+        {"phase": "baseline", "group": "control", "sku_code": "CONTROL", "order_count": 50, "paid_buyers": 50, "visitors": 100, "paid_amount": 1000, "refund_amount": 0, "contribution_profit": 0},
+        {"phase": "treatment", "group": "control", "sku_code": "CONTROL", "order_count": 50, "paid_buyers": 50, "visitors": 100, "paid_amount": 1000, "refund_amount": 0, "contribution_profit": 0},
+    ])
+    try:
+        result = ExperimentService()._analyze_frame(db, experiment, frame)
+    finally:
+        db.close()
+
+    assert result["sample_size"] == 100
+    assert result["recommendation"] != "inconclusive"
+
+
+def test_control_experiment_small_sample_stays_inconclusive_even_with_large_profit(client):
+    db = SessionLocal()
+    experiment = models.Experiment(
+        shop_id="sample-shop",
+        tenant_id="local-dev",
+        name="小样本实验",
+        hypothesis="验证样本不足。",
+        method="control_sku",
+        target_sku="TARGET",
+        control_sku="CONTROL",
+        start_date="2026-07-01",
+        end_date="2026-07-08",
+        core_metric="转化率",
+        guardrail_metric="退款损失率",
+        stop_condition="样本不足停止。",
+    )
+    frame = pd.DataFrame([
+        {"phase": "baseline", "group": "target", "sku_code": "TARGET", "order_count": 1, "paid_buyers": 1, "visitors": 10, "paid_amount": 100, "refund_amount": 0, "contribution_profit": 0},
+        {"phase": "treatment", "group": "target", "sku_code": "TARGET", "order_count": 1, "paid_buyers": 5, "visitors": 10, "paid_amount": 100, "refund_amount": 0, "contribution_profit": 1000},
+        {"phase": "baseline", "group": "control", "sku_code": "CONTROL", "order_count": 1, "paid_buyers": 1, "visitors": 10, "paid_amount": 100, "refund_amount": 0, "contribution_profit": 0},
+        {"phase": "treatment", "group": "control", "sku_code": "CONTROL", "order_count": 1, "paid_buyers": 1, "visitors": 10, "paid_amount": 100, "refund_amount": 0, "contribution_profit": 0},
+    ])
+    try:
+        result = ExperimentService()._analyze_frame(db, experiment, frame)
+    finally:
+        db.close()
+
+    assert result["sample_size"] == 2
+    assert result["recommendation"] == "inconclusive"
+
+
+def test_l1_range_only_dashboard_and_sku_show_gross_profit(client, tmp_path: Path):
+    ops = pd.DataFrame([{
+        "stat_date": "2026-07-01",
+        "sku_code": "L1-SKU",
+        "sku_name": "L1基础商品",
+        "units_sold": 10,
+        "paid_amount": 100,
+    }])
+    costs = pd.DataFrame([{
+        "sku_code": "L1-SKU",
+        "cost_mode": "range",
+        "effective_date": "2026-07-01",
+        "cost_lower_bound": 4,
+        "cost_upper_bound": 6,
+    }])
+    ops_path = tmp_path / "l1_ops.csv"
+    cost_path = tmp_path / "l1_costs.csv"
+    ops.to_csv(ops_path, index=False)
+    costs.to_csv(cost_path, index=False)
+    shop = create_shop(client)
+    upload = _upload_files(client, shop["id"], ops_path, cost_path)
+    assert upload.status_code == 200, upload.text
+
+    run = client.post(f"/api/shops/{shop['id']}/analysis", json={"upload_batch_id": upload.json()["upload_id"]})
+    assert run.status_code == 200, run.text
+    dashboard = client.get(f"/api/shops/{shop['id']}/dashboard").json()
+    sku = client.get(f"/api/shops/{shop['id']}/skus/L1-SKU").json()["sku"]
+
+    assert dashboard["completeness_level"] == "L1"
+    assert dashboard["profit_metric_mode"] == "gross_profit"
+    assert dashboard["kpis"]["gross_profit"] == pytest.approx(50, abs=0.01)
+    assert dashboard["kpis"]["gross_margin"] == pytest.approx(0.5, abs=0.01)
+    assert dashboard["kpis"]["contribution_profit"] is None
+    assert sku["gross_profit"] == pytest.approx(50, abs=0.01)
+    assert sku["gross_margin"] == pytest.approx(0.5, abs=0.01)
+    assert sku["unit_gross_profit"] == pytest.approx(5, abs=0.01)
+    assert sku["profit_status"] == "basic_profit_only"
+    assert sku["sku_segment"] != "成本缺失"
+
+
+def _insert_versioned_experiment_fixture(target_sku: str, second_unit_cost: float, include_target_cost: bool = True):
+    db = SessionLocal()
+    shop = models.Shop(name="版本绑定店铺", platform="pinduoduo", category="测试", tenant_id="local-dev")
+    db.add(shop)
+    db.flush()
+    run1 = models.AnalysisRun(shop_id=shop.id, tenant_id=shop.tenant_id, upload_batch_id="batch-one", status="succeeded")
+    run2 = models.AnalysisRun(shop_id=shop.id, tenant_id=shop.tenant_id, upload_batch_id="batch-two", status="succeeded")
+    db.add_all([run1, run2])
+    db.flush()
+    for upload_batch_id, unit_cost in (("batch-one", 1), ("batch-two", second_unit_cost)):
+        sku_for_cost = target_sku if upload_batch_id == "batch-one" or include_target_cost else "OTHER-SKU"
+        db.add(models.SkuCost(
+            shop_id=shop.id,
+            tenant_id=shop.tenant_id,
+            upload_batch_id=upload_batch_id,
+            sku_code=sku_for_cost,
+            effective_date=pd.to_datetime("2026-07-01").date(),
+            raw={
+                "sku_code": sku_for_cost,
+                "cost_mode": "fixed",
+                "effective_date": "2026-07-01",
+                "unit_purchase_cost": unit_cost,
+                "packaging_cost_per_unit": 0,
+                "shipping_cost_per_unit": 0,
+                "platform_fee_rate": 0,
+            },
+        ))
+    db.add(models.SkuAnalysisResult(
+        shop_id=shop.id,
+        tenant_id=shop.tenant_id,
+        analysis_run_id=run2.id,
+        sku_code=target_sku,
+        sku_name="实验商品",
+        net_sales_revenue=100,
+        gross_profit=100 if include_target_cost else None,
+        gross_margin=0.5 if include_target_cost else None,
+        unit_gross_profit=5 if include_target_cost else None,
+        contribution_profit=100 if include_target_cost else None,
+        contribution_margin=0.5 if include_target_cost else None,
+        unit_contribution_profit=5 if include_target_cost else None,
+        ad_roas=0,
+        refund_loss_rate=0,
+        inventory_days=0,
+        sku_segment="测试",
+        risk_type="测试",
+        cost_confidence="high" if include_target_cost else "missing",
+        profit_status="calculated" if include_target_cost else "cost_missing",
+        raw={},
+    ))
+    strategy = models.StrategyCandidate(
+        shop_id=shop.id,
+        tenant_id=shop.tenant_id,
+        analysis_run_id=run2.id,
+        sku_code=target_sku,
+        strategy_code="TEST-STRATEGY",
+        action_type="operation",
+        issue_type="测试问题",
+        strategy_name="测试策略",
+        priority_score=80,
+        expected_impact=60,
+        data_confidence=90,
+        feasibility=90,
+        speed=80,
+        risk_penalty=0,
+        constraint_fit=100,
+        is_disabled=False,
+        reason="测试",
+        recommended_action="测试",
+        recommended_experiment_method="before_after",
+        raw={},
+    )
+    db.add(strategy)
+    db.commit()
+    payload = {"shop_id": shop.id, "strategy_id": strategy.id, "run2_id": run2.id, "upload_batch_id": run2.upload_batch_id}
+    db.close()
+    return payload
+
+
+def test_experiment_profit_uses_strategy_analysis_upload_batch_only(client, tmp_path: Path):
+    fixture = _insert_versioned_experiment_fixture("EXP-SKU", second_unit_cost=20, include_target_cost=True)
+    response = client.post(
+        f"/api/shops/{fixture['shop_id']}/experiments",
+        json={
+            "strategy_id": fixture["strategy_id"],
+            "name": "版本绑定实验",
+            "hypothesis": "只使用第二批成本。",
+            "method": "before_after",
+            "target_sku": "EXP-SKU",
+            "start_date": "2026-07-01",
+            "end_date": "2026-07-08",
+            "core_metric": "贡献利润",
+            "guardrail_metric": "退款损失率",
+            "stop_condition": "样本不足停止。",
+        },
+    )
+    assert response.status_code == 200, response.text
+    experiment = response.json()
+    assert experiment["analysis_run_id"] == fixture["run2_id"]
+    assert experiment["upload_batch_id"] == fixture["upload_batch_id"]
+
+    rows = [
+        {"stat_date": "2026-07-01", "sku_code": "EXP-SKU", "sku_name": "实验商品", "units_sold": 20, "paid_amount": 1000, "refund_amount": 0, "ad_spend": 0, "order_count": 20},
+        {"stat_date": "2026-07-08", "sku_code": "EXP-SKU", "sku_name": "实验商品", "units_sold": 80, "paid_amount": 4000, "refund_amount": 0, "ad_spend": 0, "order_count": 80},
+    ]
+    for phase, row in (("baseline", rows[0]), ("treatment", rows[1])):
+        path = _experiment_ops([row], tmp_path / f"{phase}.csv")
+        with path.open("rb") as handle:
+            assert client.post(f"/api/experiments/{experiment['id']}/data?phase={phase}&group=target", files={"file": (path.name, handle, "text/csv")}).status_code == 200
+
+    result = client.post(f"/api/experiments/{experiment['id']}/analyze").json()
+    assert result["sample_size"] == 100
+    assert result["contribution_profit_change"] == pytest.approx(1800, abs=0.01)
+    assert result["recommendation"] != "inconclusive"
+
+
+def test_profit_experiment_missing_cost_is_inconclusive(client, tmp_path: Path):
+    fixture = _insert_versioned_experiment_fixture("MISS-SKU", second_unit_cost=20, include_target_cost=False)
+    response = client.post(
+        f"/api/shops/{fixture['shop_id']}/experiments",
+        json={
+            "strategy_id": fixture["strategy_id"],
+            "name": "缺成本实验",
+            "hypothesis": "缺成本不能计算利润实验。",
+            "method": "before_after",
+            "target_sku": "MISS-SKU",
+            "start_date": "2026-07-01",
+            "end_date": "2026-07-08",
+            "core_metric": "贡献利润",
+            "guardrail_metric": "退款损失率",
+            "stop_condition": "样本不足停止。",
+        },
+    )
+    assert response.status_code == 200, response.text
+    experiment = response.json()
+    rows = [
+        {"stat_date": "2026-07-01", "sku_code": "MISS-SKU", "sku_name": "缺成本商品", "units_sold": 20, "paid_amount": 1000, "refund_amount": 0, "ad_spend": 0, "order_count": 20},
+        {"stat_date": "2026-07-08", "sku_code": "MISS-SKU", "sku_name": "缺成本商品", "units_sold": 80, "paid_amount": 4000, "refund_amount": 0, "ad_spend": 0, "order_count": 80},
+    ]
+    for phase, row in (("baseline", rows[0]), ("treatment", rows[1])):
+        path = _experiment_ops([row], tmp_path / f"missing_{phase}.csv")
+        with path.open("rb") as handle:
+            assert client.post(f"/api/experiments/{experiment['id']}/data?phase={phase}&group=target", files={"file": (path.name, handle, "text/csv")}).status_code == 200
+
+    result = client.post(f"/api/experiments/{experiment['id']}/analyze").json()
+    assert result["recommendation"] == "inconclusive"
+    assert result["data_sufficiency"] == "insufficient"
+    assert "缺少有效成本" in result["uncertainty"]

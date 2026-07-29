@@ -9,7 +9,7 @@
 结果：
 
 ```text
-29 passed, 47 warnings in 17.51s
+34 passed, 50 warnings in 17.78s
 ```
 
 覆盖范围：
@@ -38,6 +38,10 @@
 - 对照SKU负净效果决策测试
 - 指标方向和样本量测试
 - 退款损失率平台补贴分母测试
+- 对照SKU实验样本量下标测试
+- L1基础毛利看板和SKU详情测试
+- 实验按策略分析批次读取成本测试
+- 利润实验缺成本返回无法判断测试
 
 主要验收点：
 
@@ -51,6 +55,8 @@
 - batch成本按库存池扣减销量后计算移动加权平均。
 - L1不会生成库存或限价诊断。
 - 实验CSV复用主分析利润口径，自动分析结果持久化非0样本量。
+- L1看板使用基础毛利作为主利润指标，贡献利润不显示为0。
+- 实验从策略继承 `analysis_run_id` 和 `upload_batch_id`，成本计算不混用历史批次。
 
 前端构建：
 
@@ -89,8 +95,10 @@ screenshots:
 - 报告导出页加载；
 - 移动端首页无严重布局错误；
 - 桌面端和移动端控制台无error。
+- L1经营总览截图：`screenshots/07-l1-overview.png`
+- L1 SKU详情截图：`screenshots/08-l1-sku-detail.png`
 
-第三轮新增验收测试对应函数：
+第三/四轮新增验收测试对应函数：
 
 - `test_missing_cost_sku_profit_is_null_and_excluded_from_store_profit`
 - `test_batch_cost_uses_moving_weighted_average_after_first_batch_sold_out`
@@ -99,3 +107,8 @@ screenshots:
 - `test_control_sku_negative_net_effect_cannot_expand`
 - `test_metric_direction_and_sample_size_for_manual_results`
 - `test_refund_loss_rate_uses_paid_plus_platform_subsidy_denominator`
+- `test_control_experiment_uses_target_sample_size_not_treatment_profit`
+- `test_control_experiment_small_sample_stays_inconclusive_even_with_large_profit`
+- `test_l1_range_only_dashboard_and_sku_show_gross_profit`
+- `test_experiment_profit_uses_strategy_analysis_upload_batch_only`
+- `test_profit_experiment_missing_cost_is_inconclusive`

@@ -108,6 +108,9 @@ class SkuAnalysisResult(Base, ShopScopedMixin):
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
     sku_name: Mapped[str] = mapped_column(String(240))
     net_sales_revenue: Mapped[float] = mapped_column(Float, default=0)
+    gross_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gross_margin: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit_gross_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
     contribution_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
     contribution_profit_lower: Mapped[float | None] = mapped_column(Float, nullable=True)
     contribution_profit_upper: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -176,6 +179,8 @@ class Experiment(Base, ShopScopedMixin):
 
     diagnosis_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     strategy_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    analysis_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    upload_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200))
     hypothesis: Mapped[str] = mapped_column(Text)
     method: Mapped[str] = mapped_column(String(80), default="before_after")

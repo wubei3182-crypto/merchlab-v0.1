@@ -13,6 +13,7 @@
 - 数据库模型：`backend/app/models.py`，包含 shops、data_uploads、analysis_runs、sku_daily_metrics、sku_costs、refund_events、sku_analysis_results、diagnoses、strategy_candidates、experiments、experiment_metrics、experiment_results。
 - 第二轮修复新增：`ExperimentData`、`AnalysisRun.upload_batch_id`、SKU利润区间字段、策略模板字段和实验结果接口。
 - 第三轮修复新增：`profit_status`、缺成本利润空值、真正移动加权batch成本、L1/L2/L3规则降级、实验CSV复用主利润口径、指标方向配置和统一退款损失率分母。
+- 第四轮修复新增：SKU基础毛利字段、L1看板主利润模式、实验分析批次继承字段和批次成本隔离。
 - 服务层：数据校验、CSV上传、经营分析、策略候选、实验、报告导出。
 - 测试代码：`backend/tests/`。
 - 模拟数据：`sample_data/sku_operations.csv`、`sample_data/sku_costs.csv`、`sample_data/refunds_reviews.csv`。
@@ -50,7 +51,7 @@ node scripts/qa_screenshots.mjs
 
 结果：
 
-- 后端测试：29 passed, 0 failed。
+- 后端测试：34 passed, 0 failed。
 - 前端生产构建：通过。
 - Playwright 页面验证：通过，覆盖演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、实验CSV上传、自动实验分析、手工结果复盘、报告页和移动端首页。
 - 桌面端控制台错误：0。
@@ -97,7 +98,7 @@ node scripts/qa_screenshots.mjs
 16. 数据不完整时支持L1/L2/L3降级：已完成，`DataValidationService`。
 17. Docker和.env路径正确：已完成，`.env`根目录读取，Docker挂载`./storage:/app/storage`。
 18. GitHub Actions通过：部分完成，已新增`.github/workflows/ci.yml`，需要推送后由GitHub运行确认。
-19. 所有测试通过：已完成，本地 `29 passed, 47 warnings in 17.51s`，前端 build 通过。
+19. 所有测试通过：已完成，本地 `34 passed, 50 warnings in 17.78s`，前端 build 通过。
 20. README、API文档和完成报告已更新：已完成。
 
 ## 第三轮阻断项修复状态
@@ -108,3 +109,9 @@ node scripts/qa_screenshots.mjs
 4. 实验CSV自动分析复用主利润口径：已完成，`test_standard_experiment_csv_reuses_profit_calculation`。
 5. 实验决策按净效果、指标方向和样本量判断：已完成，`test_control_sku_negative_net_effect_cannot_expand`、`test_metric_direction_and_sample_size_for_manual_results`。
 6. 退款损失率统一为 `refund_amount / (paid_amount + platform_subsidy_amount)`：已完成，`test_refund_loss_rate_uses_paid_plus_platform_subsidy_denominator`。
+
+## 第四轮合并阻断项修复状态
+
+1. 对照SKU实验样本量字段修复：已完成，`test_control_experiment_uses_target_sample_size_not_treatment_profit`、`test_control_experiment_small_sample_stays_inconclusive_even_with_large_profit`。
+2. L1基础毛利展示闭环：已完成，`test_l1_range_only_dashboard_and_sku_show_gross_profit`，截图 `screenshots/07-l1-overview.png`、`screenshots/08-l1-sku-detail.png`。
+3. 实验绑定分析数据版本：已完成，`test_experiment_profit_uses_strategy_analysis_upload_batch_only`、`test_profit_experiment_missing_cost_is_inconclusive`。

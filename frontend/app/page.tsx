@@ -509,11 +509,16 @@ function ImportView({
 function OverviewView({ dashboard }: { dashboard: Dashboard | null }) {
   if (!dashboard) return <EmptyState text="暂无看板数据。请先上传数据并启动经营分析，或进入演示店铺。" />;
   const k = dashboard.kpis;
+  const usesGrossProfit = dashboard.profit_metric_mode === "gross_profit";
+  const primaryProfitLabel = usesGrossProfit ? "基础毛利" : "贡献利润";
+  const primaryProfit = usesGrossProfit ? k.gross_profit : k.contribution_profit;
+  const primaryMargin = usesGrossProfit ? k.gross_margin : k.contribution_margin;
+  const primaryTrendKey = usesGrossProfit ? "gross_profit" : "contribution_profit";
   return (
     <div className="grid gap-5">
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <Metric label="净销售收入" value={money(k.net_sales_revenue)} helper={`${dashboard.period.start} 至 ${dashboard.period.end}`} />
-        <Metric label="贡献利润" value={money(k.contribution_profit)} helper={`贡献利润率 ${pct(k.contribution_margin)}`} />
+        <Metric label={primaryProfitLabel} value={money(primaryProfit)} helper={`${primaryProfitLabel}率 ${pct(primaryMargin)} · ${dashboard.completeness_level}`} />
         <Metric label="推广费用" value={money(k.ad_spend)} helper={`退款金额 ${money(k.refund_amount)}`} />
         <Metric label="风险SKU" value={`${k.loss_sku_count || 0} / ${k.inventory_risk_sku_count || 0}`} helper="亏损SKU / 库存风险SKU" />
       </div>
@@ -528,7 +533,7 @@ function OverviewView({ dashboard }: { dashboard: Dashboard | null }) {
               <Tooltip />
               <Legend />
               <Line type="monotone" dataKey="net_sales_revenue" name="净销售收入" stroke="#62706a" dot={false} />
-              <Line type="monotone" dataKey="contribution_profit" name="贡献利润" stroke="#0f8f72" dot={false} />
+              <Line type="monotone" dataKey={primaryTrendKey} name={primaryProfitLabel} stroke="#0f8f72" dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -582,6 +587,26 @@ function SkuView({
   const [segmentFilter, setSegmentFilter] = useState("");
   const riskOptions = Array.from(new Set(skus.map((sku) => sku.risk_type)));
   const segmentOptions = Array.from(new Set(skus.map((sku) => sku.sku_segment)));
+  const profitLabel = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return "贡献利润";
+    if (sku.profit_status === "basic_profit_only") return "基础毛利";
+    return "利润";
+  };
+  const profitValue = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return money(sku.contribution_profit);
+    if (sku.profit_status === "basic_profit_only") return money(sku.gross_profit);
+    return "成本缺失";
+  };
+  const marginValue = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return pct(sku.contribution_margin);
+    if (sku.profit_status === "basic_profit_only") return pct(sku.gross_margin);
+    return "无法计算";
+  };
+  const unitProfitValue = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return money(sku.unit_contribution_profit);
+    if (sku.profit_status === "basic_profit_only") return money(sku.unit_gross_profit);
+    return "成本缺失";
+  };
   const visibleSkus = [...skus]
     .filter((sku) => !riskFilter || sku.risk_type === riskFilter)
     .filter((sku) => !segmentFilter || sku.sku_segment === segmentFilter)
@@ -621,7 +646,7 @@ function SkuView({
         </div>
         <div className="table-scroll">
           <table>
-            <thead><tr><th>SKU</th><th>商品</th><th>分层</th><th>风险</th><th>净销售收入</th><th>贡献利润</th><th>利润率</th><th>单件利润</th><th>ROAS</th><th>退款率</th><th>库存天数</th></tr></thead>
+              <thead><tr><th>SKU</th><th>商品</th><th>分层</th><th>风险</th><th>净销售收入</th><th>利润指标</th><th>利润率</th><th>单件利润</th><th>ROAS</th><th>退款率</th><th>库存天数</th></tr></thead>
             <tbody>
               {visibleSkus.map((sku) => (
                 <tr key={sku.id} className={selectedSku?.id === sku.id ? "bg-emerald-50" : ""} onClick={() => loadSkuDetail(sku)}>
@@ -630,9 +655,9 @@ function SkuView({
                   <td><Pill className={tone(sku.sku_segment)}>{sku.sku_segment}</Pill></td>
                   <td>{sku.risk_type}</td>
                   <td>{money(sku.net_sales_revenue)}</td>
-                  <td>{sku.profit_status === "calculated" ? money(sku.contribution_profit) : "成本缺失"}</td>
-                  <td>{pct(sku.contribution_margin)}</td>
-                  <td>{sku.profit_status === "calculated" ? money(sku.unit_contribution_profit) : "成本缺失"}</td>
+                  <td>{profitValue(sku)}</td>
+                  <td>{marginValue(sku)}</td>
+                  <td>{unitProfitValue(sku)}</td>
                   <td>{sku.ad_roas.toFixed(2)}</td>
                   <td>{pct(sku.refund_loss_rate)}</td>
                   <td>{sku.inventory_days.toFixed(1)}</td>
@@ -648,7 +673,7 @@ function SkuView({
             <h2 className="mb-4 text-xl font-semibold">{selectedSku.sku_code} 详情</h2>
             <div className="grid gap-3 sm:grid-cols-3">
               <Metric label="收入" value={money(selectedSku.net_sales_revenue)} helper="净销售收入" />
-              <Metric label="预计贡献利润" value={selectedSku.profit_status === "calculated" ? money(selectedSku.contribution_profit) : "成本缺失"} helper={selectedSku.profit_status === "calculated" ? `区间 ${money(selectedSku.contribution_profit_lower || selectedSku.contribution_profit)}—${money(selectedSku.contribution_profit_upper || selectedSku.contribution_profit)}` : "成本缺失，暂无法计算利润"} />
+              <Metric label={profitLabel(selectedSku)} value={profitValue(selectedSku)} helper={selectedSku.profit_status === "calculated" ? `区间 ${money(selectedSku.contribution_profit_lower || selectedSku.contribution_profit)}—${money(selectedSku.contribution_profit_upper || selectedSku.contribution_profit)}` : selectedSku.profit_status === "basic_profit_only" ? `基础毛利率 ${pct(selectedSku.gross_margin)}` : "成本缺失，暂无法计算利润"} />
               <Metric label="库存" value={`${selectedSku.inventory_days.toFixed(1)}天`} helper={selectedSku.risk_type} />
             </div>
             {skuDetail?.costs?.[0] ? (
@@ -941,6 +966,9 @@ function ExperimentView({ experiments }: { experiments: Experiment[] }) {
 
 function ReportView({ selectedShop, dashboard }: { selectedShop: Shop | null; dashboard: Dashboard | null }) {
   if (!selectedShop || !dashboard) return <EmptyState text="暂无可导出的分析报告。请先运行经营分析。" />;
+  const usesGrossProfit = dashboard.profit_metric_mode === "gross_profit";
+  const primaryProfitLabel = usesGrossProfit ? "基础毛利" : "贡献利润";
+  const primaryProfit = usesGrossProfit ? dashboard.kpis.gross_profit : dashboard.kpis.contribution_profit;
   return (
     <div className="grid gap-5">
       <Panel>
@@ -955,7 +983,7 @@ function ReportView({ selectedShop, dashboard }: { selectedShop: Shop | null; da
         <h2 className="mb-4 text-xl font-semibold">报告内容预览</h2>
         <div className="grid gap-3 md:grid-cols-3">
           <Metric label="净销售收入" value={money(dashboard.kpis.net_sales_revenue)} helper="经营概况" />
-          <Metric label="贡献利润" value={money(dashboard.kpis.contribution_profit)} helper="SKU利润排名" />
+          <Metric label={primaryProfitLabel} value={money(primaryProfit)} helper="SKU利润排名" />
           <Metric label="高优先级问题" value={`${dashboard.high_priority_issues.length}项`} helper="诊断与策略候选" />
         </div>
       </Panel>

@@ -2,6 +2,10 @@
 
 ## 修复内容
 
+- 第四轮补丁：修复对照SKU实验最终建议使用错误样本量字段的问题。
+- 第四轮补丁：持久化并展示 L1 基础毛利、基础毛利率、单件基础毛利，看板通过 `profit_metric_mode` 区分主利润指标。
+- 第四轮补丁：实验从策略继承 `analysis_run_id` 和 `upload_batch_id`，自动复盘只使用对应分析批次成本。
+- 第四轮补丁：利润实验遇到目标SKU缺有效成本时返回 `inconclusive`，不再把 NaN 填为0。
 - 第三轮补丁：缺成本SKU利润返回null并标记`profit_status=cost_missing`，不再按0成本计算。
 - 第三轮补丁：batch成本改为扣减销量后的移动加权平均。
 - 第三轮补丁：L1/L2/L3完整度真正控制诊断规则，range-only成本和无退款文件可进入L1。
@@ -25,7 +29,7 @@
 
 ```text
 /Users/beibeibei/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m pytest backend/tests -q
-29 passed, 47 warnings in 17.51s
+34 passed, 50 warnings in 17.78s
 
 cd frontend && npm run build
 Compiled successfully
@@ -36,6 +40,8 @@ mobileMessages: []
 ```
 
 Playwright覆盖：演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、实验CSV上传、自动实验分析、手工结果复盘、报告页和移动端首页。
+
+第四轮截图验证：`screenshots/07-l1-overview.png`、`screenshots/08-l1-sku-detail.png`，L1页面控制台无error。
 
 ## 未完成项
 
@@ -48,4 +54,5 @@ Playwright覆盖：演示店铺、看板、SKU详情、策略对比、指定策�
 - `POST /api/shops/{shop_id}/analysis` 现在必须传入 `{ "upload_batch_id": "..." }`。
 - 数据库模型新增字段和 `experiment_data` 表；旧 SQLite 开发库需重建或迁移。
 - 数据库模型新增 `SkuAnalysisResult.profit_status`，并允许贡献利润相关字段为 `NULL`。
+- 数据库模型新增 `SkuAnalysisResult.gross_profit/gross_margin/unit_gross_profit`、`Experiment.analysis_run_id/upload_batch_id`；旧 SQLite 开发库需重建或迁移。
 - 所有接口按 `X-Tenant-ID` 过滤，未传时默认 `local-dev`。

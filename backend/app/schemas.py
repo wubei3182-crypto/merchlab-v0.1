@@ -89,6 +89,8 @@ class DashboardRead(BaseModel):
     analysis_id: str
     upload_batch_id: str | None = None
     is_demo: bool
+    completeness_level: str = "L3"
+    profit_metric_mode: str = "contribution_profit"
     period: dict[str, str | None]
     kpis: dict[str, Any]
     trend: list[dict[str, Any]]
@@ -101,6 +103,9 @@ class SkuRead(BaseModel):
     sku_code: str
     sku_name: str
     net_sales_revenue: float
+    gross_profit: float | None = None
+    gross_margin: float | None = None
+    unit_gross_profit: float | None = None
     contribution_profit: float | None = None
     contribution_profit_lower: float | None = None
     contribution_profit_upper: float | None = None
@@ -229,6 +234,8 @@ class ExperimentResultRead(BaseModel):
 class ExperimentRead(ExperimentCreate):
     id: str
     shop_id: str
+    analysis_run_id: str | None = None
+    upload_batch_id: str | None = None
     status: str
     progress: float
     created_at: datetime

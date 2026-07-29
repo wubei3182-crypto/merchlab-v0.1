@@ -50,7 +50,20 @@ def parse_date(value) -> date | None:
 class ExperimentService:
     def create(self, db: Session, shop: models.Shop, payload: ExperimentCreate) -> models.Experiment:
         self._validate_payload(db, shop, payload)
-        experiment = models.Experiment(shop_id=shop.id, tenant_id=shop.tenant_id, merchant_id=shop.merchant_id, **payload.model_dump())
+        strategy = None
+        analysis_run = None
+        if payload.strategy_id:
+            strategy = db.query(models.StrategyCandidate).filter_by(id=payload.strategy_id, shop_id=shop.id, tenant_id=shop.tenant_id).first()
+            if strategy:
+                analysis_run = db.query(models.AnalysisRun).filter_by(id=strategy.analysis_run_id, shop_id=shop.id, tenant_id=shop.tenant_id).first()
+        experiment = models.Experiment(
+            shop_id=shop.id,
+            tenant_id=shop.tenant_id,
+            merchant_id=shop.merchant_id,
+            analysis_run_id=strategy.analysis_run_id if strategy else None,
+            upload_batch_id=analysis_run.upload_batch_id if analysis_run else None,
+            **payload.model_dump(),
+        )
         db.add(experiment)
         db.flush()
         for metric_name, role in ((payload.core_metric, "core"), (payload.guardrail_metric, "guardrail")):
@@ -221,6 +234,9 @@ class ExperimentService:
         metric = METRIC_ALIASES.get(experiment.core_metric, experiment.core_metric)
         guard = METRIC_ALIASES.get(experiment.guardrail_metric, experiment.guardrail_metric)
         frame = self._prepare_experiment_metrics(db, experiment, frame)
+        profit_block = self._profit_metric_block(frame, experiment, metric, guard)
+        if profit_block:
+            return profit_block
         if experiment.method == "control_sku":
             target = self._phase_values(frame[(frame["group"] == "target") | (frame["sku_code"].astype(str) == experiment.target_sku)], metric, guard)
             control = self._phase_values(frame[(frame["group"] == "control") | (frame["sku_code"].astype(str) == str(experiment.control_sku))], metric, guard)
@@ -231,7 +247,7 @@ class ExperimentService:
             control_guard_effect = self._safe_change(control[3], control[2])
             base["net_effect"] = target_effect - control_effect if target_effect is not None and control_effect is not None else None
             net_guard = target_guard_effect - control_guard_effect if target_guard_effect is not None and control_guard_effect is not None else None
-            base.update(self._recommendation(base["net_effect"], net_guard, target[5], metric, guard))
+            base.update(self._recommendation(base["net_effect"], net_guard, target[6], metric, guard))
             base["uncertainty"] = "对照SKU实验属于准实验，不等同随机A/B测试；净效果为实验SKU变化减去对照SKU同期变化。"
             return base
         values = self._phase_values(frame, metric, guard)
@@ -310,15 +326,22 @@ class ExperimentService:
         }
 
     def _ensure_metrics(self, frame: pd.DataFrame) -> None:
-        for column in ["paid_amount", "platform_subsidy_amount", "refund_amount", "units_sold", "ad_spend", "ad_attributed_sales", "paid_buyers", "visitors", "order_count", "contribution_profit"]:
+        for column in ["paid_amount", "platform_subsidy_amount", "refund_amount", "units_sold", "ad_spend", "ad_attributed_sales", "paid_buyers", "visitors", "order_count"]:
             if column not in frame.columns:
                 frame[column] = 0
             frame[column] = pd.to_numeric(frame[column], errors="coerce").fillna(0)
+        if "contribution_profit" not in frame.columns:
+            frame["contribution_profit"] = pd.NA
+        else:
+            frame["contribution_profit"] = pd.to_numeric(frame["contribution_profit"], errors="coerce")
+        if "profit_status" not in frame.columns:
+            frame["profit_status"] = "cost_missing"
         frame["visitor_conversion_rate"] = frame["paid_buyers"] / frame["visitors"].replace(0, pd.NA)
         frame["refund_loss_rate"] = frame["refund_amount"] / (frame["paid_amount"] + frame["platform_subsidy_amount"]).replace(0, pd.NA)
         frame["ad_roas"] = frame["ad_attributed_sales"] / frame["ad_spend"].replace(0, pd.NA)
         frame["unit_contribution_profit"] = frame["contribution_profit"] / frame["units_sold"].replace(0, pd.NA)
-        frame.fillna(0, inplace=True)
+        for column in ["visitor_conversion_rate", "refund_loss_rate", "ad_roas"]:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce").fillna(0)
 
     def _metric_value(self, frame: pd.DataFrame, metric: str) -> float:
         if frame.empty or metric not in frame.columns:
@@ -335,7 +358,14 @@ class ExperimentService:
         return float(pd.to_numeric(frame.get(numerator, 0), errors="coerce").fillna(0).sum() / denom)
 
     def _prepare_experiment_metrics(self, db: Session, experiment: models.Experiment, frame: pd.DataFrame) -> pd.DataFrame:
-        costs = pd.DataFrame([row.raw for row in db.query(models.SkuCost).filter_by(shop_id=experiment.shop_id, tenant_id=experiment.tenant_id).all()])
+        cost_query = db.query(models.SkuCost).filter_by(shop_id=experiment.shop_id, tenant_id=experiment.tenant_id)
+        upload_batch_id = experiment.upload_batch_id
+        if not upload_batch_id and experiment.analysis_run_id:
+            run = db.query(models.AnalysisRun).filter_by(id=experiment.analysis_run_id, shop_id=experiment.shop_id, tenant_id=experiment.tenant_id).first()
+            upload_batch_id = run.upload_batch_id if run else None
+        if upload_batch_id:
+            cost_query = cost_query.filter_by(upload_batch_id=upload_batch_id)
+        costs = pd.DataFrame([row.raw for row in cost_query.all()])
         calculated = AnalysisEngineService()._calculate_daily_metrics(frame.copy(), costs) if not costs.empty else frame.copy()
         if "phase" not in calculated.columns:
             calculated["phase"] = frame["phase"].values
@@ -343,6 +373,28 @@ class ExperimentService:
             calculated["group"] = frame["group"].values
         self._ensure_metrics(calculated)
         return calculated
+
+    def _profit_metric_block(self, frame: pd.DataFrame, experiment: models.Experiment, metric: str, guard: str) -> dict | None:
+        if not ({metric, guard} & {"contribution_profit", "unit_contribution_profit"}):
+            return None
+        target = frame[(frame["group"] == "target") | (frame["sku_code"].astype(str) == experiment.target_sku)]
+        sample_size = int(pd.to_numeric(target.get("order_count", 0), errors="coerce").fillna(0).sum()) if not target.empty else 0
+        missing_cost = target.empty or "contribution_profit" not in target.columns or target["contribution_profit"].isna().any() or target.get("profit_status", pd.Series(dtype=str)).astype(str).eq("cost_missing").any()
+        if not missing_cost:
+            return None
+        return {
+            "core_metric_change": None,
+            "core_metric_change_rate": None,
+            "guardrail_metric_change": None,
+            "guardrail_metric_change_rate": None,
+            "contribution_profit_change": None,
+            "net_effect": None,
+            "sample_size": sample_size,
+            "data_sufficiency": "insufficient",
+            "recommendation": "inconclusive",
+            "uncertainty": "缺少有效成本，无法计算利润实验结果。",
+            "next_step": "补充该批次有效成本后重新分析实验。",
+        }
 
     @staticmethod
     def _is_improved(delta: float, metric: str) -> bool:

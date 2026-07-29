@@ -47,8 +47,10 @@ export type Dashboard = {
   analysis_id: string;
   upload_batch_id?: string;
   is_demo: boolean;
+  completeness_level: string;
+  profit_metric_mode: "gross_profit" | "contribution_profit";
   period: { start?: string; end?: string };
-  kpis: Record<string, number>;
+  kpis: Record<string, number | null>;
   trend: Array<Record<string, number | string>>;
   high_priority_issues: Diagnosis[];
   recommended_actions: Strategy[];
@@ -59,6 +61,9 @@ export type Sku = {
   sku_code: string;
   sku_name: string;
   net_sales_revenue: number;
+  gross_profit?: number | null;
+  gross_margin?: number | null;
+  unit_gross_profit?: number | null;
   contribution_profit?: number | null;
   contribution_profit_lower?: number | null;
   contribution_profit_upper?: number | null;
@@ -121,6 +126,8 @@ export type Strategy = {
 export type Experiment = {
   id: string;
   shop_id: string;
+  analysis_run_id?: string | null;
+  upload_batch_id?: string | null;
   name: string;
   status: string;
   method: string;

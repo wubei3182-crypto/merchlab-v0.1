@@ -165,6 +165,8 @@ class AnalysisEngineService:
         data["refund_loss_rate"] = data["refund_amount"] / (data["paid_amount"] + data["platform_subsidy_amount"]).replace(0, pd.NA)
         data["visitor_conversion_rate"] = data["paid_buyers"] / data["visitors"].replace(0, pd.NA)
         data["avg_selling_price"] = data["paid_amount"] / data["units_sold"].replace(0, pd.NA)
+        data["gross_margin"] = data["gross_profit"] / data["net_sales_revenue"].replace(0, pd.NA)
+        data["unit_gross_profit"] = data["gross_profit"] / data["units_sold"].replace(0, pd.NA)
         non_contribution_mask = (data["profit_status"] == "cost_missing") | (completeness_level == "L1")
         profit_columns = [
             "contribution_profit",
@@ -219,6 +221,7 @@ class AnalysisEngineService:
             ad_attributed_sales=("ad_attributed_sales", "sum"),
             refund_amount=("refund_amount", "sum"),
             product_cost=("product_cost", "sum"),
+            gross_profit=("gross_profit", lambda value: value.sum(min_count=1)),
             packaging_cost=("packaging_cost", "sum"),
             shipping_cost=("shipping_cost", "sum"),
             platform_fee=("platform_fee", "sum"),
@@ -232,6 +235,8 @@ class AnalysisEngineService:
             avg_selling_price=("avg_selling_price", "mean"),
             last_stat_date=("stat_date", "max"),
         )
+        grouped["gross_margin"] = grouped["gross_profit"] / grouped["net_sales_revenue"].replace(0, pd.NA)
+        grouped["unit_gross_profit"] = grouped["gross_profit"] / grouped["units_sold"].replace(0, pd.NA)
         grouped["contribution_margin"] = grouped["contribution_profit"] / grouped["net_sales_revenue"].replace(0, pd.NA)
         grouped["contribution_margin_lower"] = grouped["contribution_profit_lower"] / grouped["net_sales_revenue"].replace(0, pd.NA)
         grouped["contribution_margin_upper"] = grouped["contribution_profit_upper"] / grouped["net_sales_revenue"].replace(0, pd.NA)
@@ -240,15 +245,30 @@ class AnalysisEngineService:
         grouped["refund_loss_rate"] = grouped["refund_amount"] / (grouped["paid_amount"] + grouped["platform_subsidy_amount"]).replace(0, pd.NA)
         grouped["daily_units_sold"] = grouped["units_sold"] / max(int(daily["stat_date"].nunique()), 1)
         grouped["inventory_days"] = grouped["current_inventory"] / grouped["daily_units_sold"].replace(0, pd.NA)
+        confidence = daily.groupby("sku_code")["cost_confidence"].agg(lambda values: "low" if "low" in set(values) or "missing" in set(values) else ("medium" if "medium" in set(values) else "high"))
+        grouped["cost_confidence"] = grouped["sku_code"].map(confidence).fillna("missing")
+        profit_status = daily.groupby("sku_code")["profit_status"].agg(lambda values: "cost_missing" if "cost_missing" in set(values) else "basic_profit_only" if "basic_profit_only" in set(values) else "calculated")
+        grouped["profit_status"] = grouped["sku_code"].map(profit_status).fillna("cost_missing")
 
         units_quantile = grouped["units_sold"].quantile(0.6)
         segments = []
         risks = []
         for _, row in grouped.iterrows():
-            profit_missing = pd.isna(row["contribution_profit"]) or row.get("cost_confidence") == "missing"
+            status = row.get("profit_status")
+            profit_missing = status == "cost_missing" or row.get("cost_confidence") == "missing"
             if profit_missing:
                 segments.append("成本缺失")
                 risks.append("成本缺失")
+            elif status == "basic_profit_only":
+                if row["gross_profit"] < 0 and row["units_sold"] >= units_quantile:
+                    segments.append("高销量低毛利")
+                    risks.append("基础毛利风险")
+                elif row["gross_margin"] >= 0.2:
+                    segments.append("基础毛利型")
+                    risks.append("无明显风险")
+                else:
+                    segments.append("基础观察型")
+                    risks.append("待补充贡献成本")
             elif row["contribution_profit"] < 0 and row["units_sold"] >= units_quantile:
                 segments.append("高销量亏损")
                 risks.append("利润风险")
@@ -266,10 +286,6 @@ class AnalysisEngineService:
                 risks.append("效率风险")
         grouped["sku_segment"] = segments
         grouped["risk_type"] = risks
-        confidence = daily.groupby("sku_code")["cost_confidence"].agg(lambda values: "low" if "low" in set(values) or "missing" in set(values) else ("medium" if "medium" in set(values) else "high"))
-        grouped["cost_confidence"] = grouped["sku_code"].map(confidence).fillna("missing")
-        profit_status = daily.groupby("sku_code")["profit_status"].agg(lambda values: "cost_missing" if "cost_missing" in set(values) else "basic_profit_only" if "basic_profit_only" in set(values) else "calculated")
-        grouped["profit_status"] = grouped["sku_code"].map(profit_status).fillna("cost_missing")
         fill_columns = [
             "units_sold",
             "order_count",
@@ -280,6 +296,9 @@ class AnalysisEngineService:
             "ad_attributed_sales",
             "refund_amount",
             "product_cost",
+            "gross_profit",
+            "gross_margin",
+            "unit_gross_profit",
             "packaging_cost",
             "shipping_cost",
             "platform_fee",
@@ -611,10 +630,18 @@ class AnalysisEngineService:
             "start": str(daily["stat_date"].min().date()),
             "end": str(daily["stat_date"].max().date()),
         }
+        completeness_level = str(daily.attrs.get("completeness_level", "L3"))
+        profit_metric_mode = "gross_profit" if completeness_level == "L1" else "contribution_profit"
+        gross_profit_total = summary["gross_profit"].sum(skipna=True)
+        gross_revenue = summary.loc[summary["gross_profit"].notna(), "net_sales_revenue"].sum()
+        contribution_profit_total = summary["contribution_profit"].sum(skipna=True)
+        contribution_revenue = summary.loc[summary["contribution_profit"].notna(), "net_sales_revenue"].sum()
         kpis = {
             "net_sales_revenue": round(float(summary["net_sales_revenue"].sum()), 2),
-            "contribution_profit": round(float(summary["contribution_profit"].sum(skipna=True)), 2),
-            "contribution_margin": round(float(summary["contribution_profit"].sum(skipna=True) / max(summary.loc[summary["contribution_profit"].notna(), "net_sales_revenue"].sum(), 1)), 4),
+            "gross_profit": round(float(gross_profit_total), 2),
+            "gross_margin": round(float(gross_profit_total / max(gross_revenue, 1)), 4),
+            "contribution_profit": None if profit_metric_mode == "gross_profit" else round(float(contribution_profit_total), 2),
+            "contribution_margin": None if profit_metric_mode == "gross_profit" else round(float(contribution_profit_total / max(contribution_revenue, 1)), 4),
             "ad_spend": round(float(summary["ad_spend"].sum()), 2),
             "refund_amount": round(float(summary["refund_amount"].sum()), 2),
             "order_count": int(summary["order_count"].sum()),
@@ -623,6 +650,7 @@ class AnalysisEngineService:
         }
         trend = daily.groupby("stat_date", as_index=False).agg(
             net_sales_revenue=("net_sales_revenue", "sum"),
+            gross_profit=("gross_profit", lambda value: value.sum(min_count=1)),
             contribution_profit=("contribution_profit", lambda value: value.sum(min_count=1)),
             ad_spend=("ad_spend", "sum"),
             refund_amount=("refund_amount", "sum"),
@@ -635,6 +663,8 @@ class AnalysisEngineService:
             "analysis_id": run.id,
             "upload_batch_id": run.upload_batch_id,
             "is_demo": shop.is_demo,
+            "completeness_level": completeness_level,
+            "profit_metric_mode": profit_metric_mode,
             "period": period,
             "kpis": kpis,
             "trend": trend.assign(stat_date=trend["stat_date"].dt.strftime("%Y-%m-%d")).to_dict(orient="records"),
@@ -666,6 +696,9 @@ class AnalysisEngineService:
                 sku_code=str(row["sku_code"]),
                 sku_name=str(row["sku_name"]),
                 net_sales_revenue=f(row["net_sales_revenue"]),
+                gross_profit=f_none(row.get("gross_profit")),
+                gross_margin=f_none(row.get("gross_margin")),
+                unit_gross_profit=f_none(row.get("unit_gross_profit")),
                 contribution_profit=f_none(row["contribution_profit"]),
                 contribution_profit_lower=f_none(row.get("contribution_profit_lower")),
                 contribution_profit_upper=f_none(row.get("contribution_profit_upper")),

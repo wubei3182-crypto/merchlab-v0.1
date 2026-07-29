@@ -61,5 +61,5 @@ X-Tenant-ID: local-dev
 
 - 退款损失率统一为 `refund_amount / (paid_amount + platform_subsidy_amount)`。
 - 缺少有效采购成本的SKU返回 `profit_status="cost_missing"`，贡献利润、贡献利润率和单件贡献利润为 `null`。
-- L1数据只开放基础毛利信息，不生成贡献利润、库存、限价等完整诊断；L2开放贡献利润、推广和退款；L3开放完整诊断。
-- 实验数据上传可使用标准SKU经营CSV，后端复用店铺成本表和主分析利润口径计算实验指标。
+- L1数据只开放基础毛利信息，返回 `gross_profit`、`gross_margin`、`unit_gross_profit`，看板返回 `profit_metric_mode="gross_profit"`，不生成贡献利润、库存、限价等完整诊断；L2开放贡献利润、推广和退款；L3开放完整诊断。
+- 实验数据上传可使用标准SKU经营CSV，后端复用店铺成本表和主分析利润口径计算实验指标。实验会从策略继承 `analysis_run_id` 与 `upload_batch_id`，自动复盘只读取该批次成本。
