@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
+from io import BytesIO
+from pathlib import Path
 from typing import BinaryIO
 
 import pandas as pd
@@ -9,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app import models
+from app.config import get_settings
 from app.schemas import ExperimentCreate, ExperimentUpdate, ManualExperimentResultCreate
 from app.services.analysis_engine import AnalysisEngineService
 from app.services.io import records_from_dataframe
@@ -26,6 +30,11 @@ METRIC_ALIASES = {
     "单件贡献利润": "unit_contribution_profit",
     "unit_contribution_profit": "unit_contribution_profit",
 }
+
+ALLOWED_EXPERIMENT_CONTENT_TYPES = {"text/csv", "application/csv", "application/vnd.ms-excel", "text/plain"}
+SENSITIVE_FIELD_TOKENS = ("手机号", "手机", "电话", "身份证", "收货地址", "详细地址", "address", "phone", "mobile", "id_card", "identity")
+PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+ID_CARD_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 
 METRIC_DEFINITIONS = {
     "contribution_profit": {"direction": "higher", "kind": "sum", "minimum_sample": 20},
@@ -138,8 +147,24 @@ class ExperimentService:
         db.refresh(record)
         return record
 
-    def save_experiment_data(self, db: Session, experiment: models.Experiment, filename: str, stream: BinaryIO, phase: str, group: str) -> int:
-        frame = pd.read_csv(stream, encoding="utf-8-sig", index_col=False)
+    def save_experiment_data(self, db: Session, experiment: models.Experiment, filename: str, stream: BinaryIO, phase: str, group: str, content_type: str | None = None) -> int:
+        settings = get_settings()
+        if Path(filename or "").suffix.lower() != ".csv":
+            raise HTTPException(status_code=400, detail="只允许上传CSV文件。")
+        if content_type and content_type.split(";")[0].strip().lower() not in ALLOWED_EXPERIMENT_CONTENT_TYPES:
+            raise HTTPException(status_code=400, detail="文件类型不被支持，请上传CSV。")
+        content = stream.read()
+        if len(content) > settings.max_upload_mb * 1024 * 1024:
+            raise HTTPException(status_code=413, detail=f"单个CSV不能超过{settings.max_upload_mb}MB。")
+        frame = pd.read_csv(BytesIO(content), encoding="utf-8-sig", index_col=False)
+        if len(frame) > settings.max_upload_rows:
+            raise HTTPException(status_code=413, detail=f"单个CSV不能超过{settings.max_upload_rows}行。")
+        columns = [str(column) for column in frame.columns]
+        if any(any(token.lower() in column.lower() for token in SENSITIVE_FIELD_TOKENS) for column in columns):
+            raise HTTPException(status_code=400, detail="演示版拒绝包含手机号、身份证号或详细地址等敏感字段的CSV。")
+        sample = frame.head(200).astype(str).to_csv(index=False)
+        if PHONE_RE.search(sample) or ID_CARD_RE.search(sample):
+            raise HTTPException(status_code=400, detail="演示版拒绝包含明显个人敏感信息的CSV。")
         records = records_from_dataframe(frame)
         count = 0
         for raw in records:

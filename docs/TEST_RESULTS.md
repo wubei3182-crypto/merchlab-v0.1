@@ -9,7 +9,7 @@
 结果：
 
 ```text
-34 passed, 50 warnings in 17.78s
+44 passed, 57 warnings in 20.32s
 ```
 
 覆盖范围：
@@ -42,6 +42,14 @@
 - L1基础毛利看板和SKU详情测试
 - 实验按策略分析批次读取成本测试
 - 利润实验缺成本返回无法判断测试
+- health接口测试
+- 演示店铺自动创建、完整分析和预置实验复盘测试
+- 公网演示会话隔离测试
+- 非CSV、超过5MB、敏感字段上传拒绝测试
+- 路径穿越文件名安全保存测试
+- 过期演示数据清理测试
+- 埋点写入且不保存上传原文测试
+- CORS本地前端来源测试
 
 主要验收点：
 
@@ -57,6 +65,10 @@
 - 实验CSV复用主分析利润口径，自动分析结果持久化非0样本量。
 - L1看板使用基础毛利作为主利润指标，贡献利润不显示为0。
 - 实验从策略继承 `analysis_run_id` 和 `upload_batch_id`，成本计算不混用历史批次。
+- 公网演示店铺按匿名会话隔离，并预置两个完成实验复盘。
+- 上传限制拒绝非CSV、超大文件和明显个人敏感字段。
+- 临时演示数据清理会同步删除数据库记录和上传文件夹。
+- 埋点事件不会保存CSV原始内容。
 
 前端构建：
 
@@ -112,3 +124,13 @@ screenshots:
 - `test_l1_range_only_dashboard_and_sku_show_gross_profit`
 - `test_experiment_profit_uses_strategy_analysis_upload_batch_only`
 - `test_profit_experiment_missing_cost_is_inconclusive`
+- `test_health_endpoint_reports_database_version_and_environment`
+- `test_demo_shop_auto_creates_complete_analysis_and_preset_experiments`
+- `test_public_demo_session_cannot_read_other_session_shop`
+- `test_non_csv_upload_is_rejected`
+- `test_upload_over_5mb_is_rejected`
+- `test_path_traversal_filename_is_safely_stored`
+- `test_sensitive_columns_are_rejected`
+- `test_expired_demo_cleanup_deletes_database_and_files`
+- `test_analytics_event_is_written_without_raw_upload_content`
+- `test_cors_allows_local_frontend`

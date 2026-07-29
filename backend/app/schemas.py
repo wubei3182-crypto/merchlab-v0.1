@@ -20,6 +20,7 @@ class ShopRead(BaseModel):
     platform: str
     category: str | None
     is_demo: bool
+    is_temporary: bool = False
     status: str
     created_at: datetime
 
@@ -238,6 +239,34 @@ class ExperimentRead(ExperimentCreate):
     upload_batch_id: str | None = None
     status: str
     progress: float
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class DemoShopRead(BaseModel):
+    shop: ShopRead
+    dashboard: DashboardRead
+    experiments: list[ExperimentRead] = Field(default_factory=list)
+
+
+class EventCreate(BaseModel):
+    event_name: str = Field(min_length=1, max_length=120)
+    shop_id: str | None = None
+    sku_code: str | None = None
+    strategy_id: str | None = None
+    experiment_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventRead(BaseModel):
+    id: str
+    event_name: str
+    anonymous_session_id: str
+    shop_id: str | None = None
+    sku_code: str | None = None
+    strategy_id: str | None = None
+    experiment_id: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

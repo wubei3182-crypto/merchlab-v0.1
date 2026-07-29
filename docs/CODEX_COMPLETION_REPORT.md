@@ -3,7 +3,7 @@
 ## 项目
 
 - 项目名称：商策AI MerchLab
-- 当前版本：V0.1
+- 当前版本：V0.1.1
 - 目标：面向中小电商商家和分销商的经营利润诊断、策略推荐与增长实验平台。
 
 ## 已交付内容
@@ -14,6 +14,7 @@
 - 第二轮修复新增：`ExperimentData`、`AnalysisRun.upload_batch_id`、SKU利润区间字段、策略模板字段和实验结果接口。
 - 第三轮修复新增：`profit_status`、缺成本利润空值、真正移动加权batch成本、L1/L2/L3规则降级、实验CSV复用主利润口径、指标方向配置和统一退款损失率分母。
 - 第四轮修复新增：SKU基础毛利字段、L1看板主利润模式、实验分析批次继承字段和批次成本隔离。
+- V0.1.1公网演示新增：匿名会话演示店铺、演示任务、产品引导、预置实验复盘、上传安全限制、临时数据清理脚本、健康检查、基础产品埋点和公网错误脱敏。
 - 服务层：数据校验、CSV上传、经营分析、策略候选、实验、报告导出。
 - 测试代码：`backend/tests/`。
 - 模拟数据：`sample_data/sku_operations.csv`、`sample_data/sku_costs.csv`、`sample_data/refunds_reviews.csv`。
@@ -51,7 +52,7 @@ node scripts/qa_screenshots.mjs
 
 结果：
 
-- 后端测试：34 passed, 0 failed。
+- 后端测试：44 passed, 0 failed。
 - 前端生产构建：通过。
 - Playwright 页面验证：通过，覆盖演示店铺、看板、SKU详情、策略对比、指定策略回填实验表单、前后对比实验、对照SKU实验、实验CSV上传、自动实验分析、手工结果复盘、报告页和移动端首页。
 - 桌面端控制台错误：0。
@@ -63,6 +64,7 @@ node scripts/qa_screenshots.mjs
 - 未开发复杂 AI Agent。
 - 未开发真正随机 A/B 分流。
 - 未加入自动改价、自动投放、自动订单操作、支付或复杂企业权限。
+- V0.1.1 仍不是正式商业SaaS：没有真实注册登录、支付、正式认证、SLA或公网多商家数据安全承诺。
 - 提供文件中没有 Notebook 引用的 `merchlab.pipeline.AnalysisPipeline` 源码，因此 V0.1 在 `AnalysisEngineService` 中实现确定性规则引擎服务层，保持“数字由代码计算，AI 不计算数字”的原则。
 
 ## 已知问题
@@ -77,6 +79,24 @@ node scripts/qa_screenshots.mjs
 - 所有接口使用 `X-Tenant-ID` 做开发期租户隔离，默认 `local-dev`。
 - `X-Tenant-ID` 仍是开发期逻辑隔离，不等同生产身份认证；公网多商家使用前需要接入真实认证。
 - 缺成本SKU的贡献利润、利润率和单件利润返回 `null`，前端显示“成本缺失”。
+- 公网演示版通过 `PUBLIC_DEMO_MODE=true` 开启，会话化演示店铺默认24小时过期，可运行 `python3 scripts/cleanup_demo_data.py` 清理。
+
+## V0.1.1 公网演示验收状态
+
+1. 一键进入演示店铺：已完成，`POST /api/demo/shop`、`frontend/app/page.tsx`。
+2. 不要求注册、不要求上传CSV：已完成，演示店铺自动创建并分析。
+3. 演示数据标识：已完成，首页、顶部状态、实验复盘文案均标注演示数据。
+4. 会话隔离和重置：已完成，`X-Demo-Session-ID`、`POST /api/demo/reset`。
+5. 产品引导和体验任务：已完成，前端 `DemoGuide`、`DemoTaskPanel`。
+6. 上传安全限制：已完成，扩展名、Content-Type、5MB、行数、明显PII和安全文件名。
+7. 演示环境接口保护：部分完成，已做会话隔离、公开模式错误脱敏、CORS配置和删除限制；未做正式认证。
+8. 24小时数据生命周期：已完成，`expires_at` 和 `scripts/cleanup_demo_data.py`。
+9. health接口：已完成，返回服务、数据库、版本和环境。
+10. 产品行为埋点：已完成，`analytics_events` 和 `/api/events`；不记录CSV原始内容。
+11. 预置实验复盘：已完成，推广效率下降前后对比、限价SKU对照SKU实验。
+12. 页面优化：已完成，首页主入口、核心能力、版本限制和下一步按钮。
+13. 环境变量配置：已完成，`APP_VERSION`、`DATABASE_URL`、`STORAGE_PATH`、`PUBLIC_DEMO_MODE`、`DEMO_DATA_RETENTION_HOURS`、`MAX_UPLOAD_MB`、`CORS_ORIGINS`。
+14. 自动测试：已完成，44项通过。
 
 ## 第二轮验收状态
 

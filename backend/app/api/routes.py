@@ -5,12 +5,16 @@ from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app import models
+from app.config import get_settings
 from app.database import get_db
 from app.schemas import (
     AnalysisRunCreate,
     AnalysisRunRead,
     DashboardRead,
+    DemoShopRead,
     DiagnosisRead,
+    EventCreate,
+    EventRead,
     ExperimentCreate,
     ExperimentResultRead,
     ExperimentRead,
@@ -23,17 +27,26 @@ from app.schemas import (
     UploadRead,
     UploadValidationRead,
 )
+from app.services.analytics import AnalyticsService
 from app.services.analysis_engine import AnalysisEngineService
 from app.services.data_upload import DataUploadService
+from app.services.demo import DemoService
 from app.services.experiment import ExperimentService
 from app.services.report import ReportService
 
 
 router = APIRouter(prefix="/api")
+settings = get_settings()
 
 
-def get_current_tenant(x_tenant_id: str = Header(default="local-dev")) -> str:
+def get_current_tenant(x_tenant_id: str = Header(default="local-dev"), x_demo_session_id: str | None = Header(default=None)) -> str:
+    if settings.public_demo_mode and (not x_tenant_id or x_tenant_id == settings.default_tenant_id) and x_demo_session_id:
+        return f"public-demo-{x_demo_session_id.strip()[:80]}"
     return x_tenant_id.strip() or "local-dev"
+
+
+def get_anonymous_session_id(x_demo_session_id: str | None = Header(default=None)) -> str:
+    return (x_demo_session_id or "local-dev").strip()[:120] or "local-dev"
 
 
 def get_shop_or_404(db: Session, shop_id: str, tenant_id: str) -> models.Shop:
@@ -52,6 +65,10 @@ def get_experiment_or_404(db: Session, experiment_id: str, tenant_id: str) -> mo
 
 @router.post("/shops", response_model=ShopRead)
 def create_shop(payload: ShopCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+    if settings.public_demo_mode and not payload.use_demo_data:
+        created = db.query(models.Shop).filter_by(tenant_id=tenant_id, is_demo=False).count()
+        if created >= settings.max_demo_shops_per_session:
+            raise HTTPException(status_code=429, detail="演示环境创建店铺次数已达上限，请使用一键演示店铺。")
     shop = models.Shop(
         tenant_id=tenant_id,
         name=payload.name,
@@ -98,9 +115,9 @@ def upload_data(
         db,
         shop,
         {
-            "sku_operations": (sku_operations.filename or "sku_operations.csv", sku_operations.file),
-            "sku_costs": (sku_costs.filename or "sku_costs.csv", sku_costs.file),
-            **({"refunds_reviews": (refunds_reviews.filename or "refunds_reviews.csv", refunds_reviews.file)} if refunds_reviews else {}),
+            "sku_operations": (sku_operations.filename or "sku_operations.csv", sku_operations.file, sku_operations.content_type),
+            "sku_costs": (sku_costs.filename or "sku_costs.csv", sku_costs.file, sku_costs.content_type),
+            **({"refunds_reviews": (refunds_reviews.filename or "refunds_reviews.csv", refunds_reviews.file, refunds_reviews.content_type)} if refunds_reviews else {}),
         },
     )
     return UploadRead(
@@ -115,7 +132,7 @@ def upload_data(
 def get_upload_validation(upload_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
     if not db.query(models.DataUpload).filter_by(upload_batch_id=upload_id, tenant_id=tenant_id).first():
         raise HTTPException(status_code=404, detail="上传记录不存在。")
-    validation = DataUploadService().validation_for_upload(db, upload_id)
+    validation = DataUploadService().validation_for_upload(db, upload_id, tenant_id)
     if not validation:
         raise HTTPException(status_code=404, detail="上传记录不存在。")
     return validation
@@ -152,9 +169,10 @@ def latest_successful_run(db: Session, shop_id: str, tenant_id: str) -> models.A
 
 
 @router.get("/shops/{shop_id}/dashboard", response_model=DashboardRead)
-def get_dashboard(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+def get_dashboard(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
     get_shop_or_404(db, shop_id, tenant_id)
     run = latest_successful_run(db, shop_id, tenant_id)
+    AnalyticsService().record(db, event_name="dashboard_viewed", anonymous_session_id=session_id, tenant_id=tenant_id, shop_id=shop_id)
     return run.summary
 
 
@@ -183,11 +201,12 @@ def list_skus(
 
 
 @router.get("/shops/{shop_id}/skus/{sku_code}", response_model=dict)
-def get_sku_detail(shop_id: str, sku_code: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+def get_sku_detail(shop_id: str, sku_code: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
     get_shop_or_404(db, shop_id, tenant_id)
     sku = db.query(models.SkuAnalysisResult).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).first()
     if not sku:
         raise HTTPException(status_code=404, detail="SKU不存在。")
+    AnalyticsService().record(db, event_name="sku_detail_viewed", anonymous_session_id=session_id, tenant_id=tenant_id, shop_id=shop_id, sku_code=sku_code)
     diagnoses = db.query(models.Diagnosis).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).all()
     strategies = db.query(models.StrategyCandidate).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).order_by(models.StrategyCandidate.priority_score.desc()).all()
     trend = db.query(models.SkuDailyMetric).filter_by(shop_id=shop_id, tenant_id=tenant_id, sku_code=sku_code).all()
@@ -202,8 +221,9 @@ def get_sku_detail(shop_id: str, sku_code: str, db: Session = Depends(get_db), t
 
 
 @router.get("/shops/{shop_id}/diagnoses", response_model=list[DiagnosisRead])
-def list_diagnoses(shop_id: str, severity: str | None = None, sku_code: str | None = None, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+def list_diagnoses(shop_id: str, severity: str | None = None, sku_code: str | None = None, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
     get_shop_or_404(db, shop_id, tenant_id)
+    AnalyticsService().record(db, event_name="diagnosis_viewed", anonymous_session_id=session_id, tenant_id=tenant_id, shop_id=shop_id, sku_code=sku_code)
     query = db.query(models.Diagnosis).filter_by(shop_id=shop_id, tenant_id=tenant_id)
     if severity:
         query = query.filter(models.Diagnosis.severity == severity)
@@ -222,8 +242,10 @@ def list_strategies(
     executable: bool | None = None,
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_current_tenant),
+    session_id: str = Depends(get_anonymous_session_id),
 ):
     get_shop_or_404(db, shop_id, tenant_id)
+    AnalyticsService().record(db, event_name="strategy_viewed", anonymous_session_id=session_id, tenant_id=tenant_id, shop_id=shop_id, sku_code=sku_code, metadata={"preference": preference or "", "action_type": action_type or ""})
     query = db.query(models.StrategyCandidate).filter_by(shop_id=shop_id, tenant_id=tenant_id)
     if sku_code:
         query = query.filter(models.StrategyCandidate.sku_code == sku_code)
@@ -245,9 +267,11 @@ def list_strategies(
 
 
 @router.post("/shops/{shop_id}/experiments", response_model=ExperimentRead)
-def create_experiment(shop_id: str, payload: ExperimentCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+def create_experiment(shop_id: str, payload: ExperimentCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
     shop = get_shop_or_404(db, shop_id, tenant_id)
-    return ExperimentService().create(db, shop, payload)
+    experiment = ExperimentService().create(db, shop, payload)
+    AnalyticsService().record(db, event_name="experiment_created", anonymous_session_id=session_id, tenant_id=tenant_id, shop_id=shop_id, sku_code=experiment.target_sku, strategy_id=experiment.strategy_id, experiment_id=experiment.id)
+    return experiment
 
 
 @router.get("/shops/{shop_id}/experiments", response_model=list[ExperimentRead])
@@ -295,7 +319,7 @@ def upload_experiment_data(
     tenant_id: str = Depends(get_current_tenant),
 ):
     experiment = get_experiment_or_404(db, experiment_id, tenant_id)
-    rows = ExperimentService().save_experiment_data(db, experiment, file.filename or "experiment_data.csv", file.file, phase, group)
+    rows = ExperimentService().save_experiment_data(db, experiment, file.filename or "experiment_data.csv", file.file, phase, group, file.content_type)
     return {"experiment_id": experiment_id, "rows": rows, "phase": phase, "group": group}
 
 
@@ -306,8 +330,9 @@ def analyze_experiment(experiment_id: str, db: Session = Depends(get_db), tenant
 
 
 @router.get("/experiments/{experiment_id}/result", response_model=ExperimentResultRead)
-def get_experiment_result(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
+def get_experiment_result(experiment_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
     experiment = get_experiment_or_404(db, experiment_id, tenant_id)
+    AnalyticsService().record(db, event_name="experiment_result_viewed", anonymous_session_id=session_id, tenant_id=tenant_id, shop_id=experiment.shop_id, sku_code=experiment.target_sku, experiment_id=experiment.id)
     return ExperimentService().latest_result(db, experiment)
 
 
@@ -323,4 +348,37 @@ def export_report(shop_id: str, format: str = Query("html", pattern="^(html|csv)
 @router.delete("/shops/{shop_id}/data")
 def delete_shop_data(shop_id: str, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant)):
     shop = get_shop_or_404(db, shop_id, tenant_id)
+    if settings.public_demo_mode and not shop.is_demo:
+        raise HTTPException(status_code=403, detail="公网演示环境不允许删除非演示店铺数据。")
     return DataUploadService().delete_shop_data(db, shop)
+
+
+@router.post("/demo/shop", response_model=DemoShopRead)
+def enter_demo_shop(db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
+    shop = DemoService().get_or_create_demo_shop(db, tenant_id, session_id)
+    dashboard = latest_successful_run(db, shop.id, tenant_id).summary
+    experiments = db.query(models.Experiment).filter_by(shop_id=shop.id, tenant_id=tenant_id).order_by(models.Experiment.created_at.desc()).all()
+    return {"shop": shop, "dashboard": dashboard, "experiments": experiments}
+
+
+@router.post("/demo/reset")
+def reset_demo_shop(db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
+    return DemoService().reset_demo_shop(db, tenant_id, session_id)
+
+
+@router.post("/events", response_model=EventRead)
+def record_event(payload: EventCreate, db: Session = Depends(get_db), tenant_id: str = Depends(get_current_tenant), session_id: str = Depends(get_anonymous_session_id)):
+    shop_id = payload.shop_id
+    if payload.shop_id:
+        get_shop_or_404(db, payload.shop_id, tenant_id)
+    return AnalyticsService().record(
+        db,
+        event_name=payload.event_name,
+        anonymous_session_id=session_id,
+        tenant_id=tenant_id,
+        shop_id=shop_id,
+        sku_code=payload.sku_code,
+        strategy_id=payload.strategy_id,
+        experiment_id=payload.experiment_id,
+        metadata=payload.metadata,
+    )

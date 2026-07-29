@@ -36,6 +36,9 @@ class Shop(Base, TimestampMixin, TenantMixin):
     platform: Mapped[str] = mapped_column(String(40), default="pinduoduo")
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_temporary: Mapped[bool] = mapped_column(Boolean, default=False)
+    demo_session_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(40), default="created")
 
     uploads: Mapped[list["DataUpload"]] = relationship(back_populates="shop", cascade="all, delete-orphan")
@@ -224,3 +227,16 @@ class ExperimentData(Base, ShopScopedMixin):
     stat_date: Mapped[datetime | None] = mapped_column(Date, nullable=True, index=True)
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class AnalyticsEvent(Base, TimestampMixin, TenantMixin):
+    __tablename__ = "analytics_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    shop_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    event_name: Mapped[str] = mapped_column(String(120), index=True)
+    anonymous_session_id: Mapped[str] = mapped_column(String(120), index=True)
+    sku_code: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    strategy_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    experiment_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)

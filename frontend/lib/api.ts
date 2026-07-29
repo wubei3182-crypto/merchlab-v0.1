@@ -1,4 +1,14 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+const SESSION_KEY = "merchlab_demo_session_id";
+
+function getSessionId() {
+  if (typeof window === "undefined") return "server-render";
+  const existing = window.localStorage.getItem(SESSION_KEY);
+  if (existing) return existing;
+  const next = `session-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  window.localStorage.setItem(SESSION_KEY, next);
+  return next;
+}
 
 export type Shop = {
   id: string;
@@ -6,6 +16,7 @@ export type Shop = {
   platform: string;
   category?: string | null;
   is_demo: boolean;
+  is_temporary?: boolean;
   status: string;
   created_at: string;
 };
@@ -162,9 +173,14 @@ export type ExperimentResult = {
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = {
+    "X-Demo-Session-ID": getSessionId(),
+    "X-Tenant-ID": getSessionId(),
+    ...(init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...init?.headers })
+  };
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...init?.headers }
+    headers
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({ detail: response.statusText }));
@@ -174,9 +190,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  health: () => request<{ status: string; database: string; version: string; environment: string }>("/health"),
   shops: () => request<Shop[]>("/api/shops"),
   createShop: (payload: { name: string; platform: string; category?: string; use_demo_data?: boolean }) =>
     request<Shop>("/api/shops", { method: "POST", body: JSON.stringify(payload) }),
+  enterDemo: () => request<{ shop: Shop; dashboard: Dashboard; experiments: Experiment[] }>("/api/demo/shop", { method: "POST" }),
+  resetDemo: () => request<{ status: string; deleted_records: number; deleted_files: number }>("/api/demo/reset", { method: "POST" }),
+  track: (payload: Record<string, unknown>) => request<{ id: string }>("/api/events", { method: "POST", body: JSON.stringify(payload) }).catch(() => null),
   upload: (shopId: string, form: FormData) => request<{ upload_id: string; validation: UploadValidation }>(`/api/shops/${shopId}/uploads`, { method: "POST", body: form }),
   runAnalysis: (shopId: string, uploadBatchId: string) => request<{ id: string; status: string; error_message?: string }>(`/api/shops/${shopId}/analysis`, { method: "POST", body: JSON.stringify({ upload_batch_id: uploadBatchId }) }),
   dashboard: (shopId: string) => request<Dashboard>(`/api/shops/${shopId}/dashboard`),
