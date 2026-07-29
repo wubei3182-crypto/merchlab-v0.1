@@ -1,8 +1,33 @@
-# 商策AI MerchLab V0.1
+# 商策AI MerchLab V0.1.1
 
 面向中小电商商家和分销商的经营利润诊断、策略推荐与增长实验平台。
 
 V0.1 支持通过 CSV 独立运行，不接 ERP、不接抖店 API、不执行自动改价、自动投放、订单操作、支付或复杂企业权限。退款评价 CSV 在 L1/L2 场景可不上传。
+
+V0.1.1 是公网演示版：面向面试展示、作品集访问和受控用户测试。公网用户可以不注册、不配置环境、不上传真实数据，直接进入会话隔离的演示店铺，查看经营总览、风险SKU、结构化诊断、策略比较和预置实验复盘。该版本不承诺真实商业数据安全，不建议直接用于公网多商家生产环境。
+
+## 在线体验
+
+- 公网演示：
+  https://merchlab-frontend-production-4634.up.railway.app
+
+- 后端健康检查：
+  https://merchlab-frontend-production.up.railway.app/health
+
+- 当前版本：
+  V0.1.1 Public Demo
+
+当前为作品集展示和受控用户测试版本，请勿上传真实订单、客户信息、供应商报价或其他敏感经营数据。
+
+适合：
+- 作品集展示
+- 产品体验
+- 受控用户测试
+
+不适合：
+- 真实商家生产经营
+- 敏感数据正式托管
+- 公网多商家正式协作
 
 ## 已实现功能
 
@@ -22,10 +47,12 @@ V0.1 支持通过 CSV 独立运行，不接 ERP、不接抖店 API、不执行�
 - 第二轮修复：动态滚动窗口诊断、按生效日期解析成本、成本区间、batch移动加权成本、策略模板库、实验复盘、tenant隔离、HTML报告转义、上传批次绑定分析。
 - 第三轮修复：缺成本SKU利润返回空值并排除出店铺贡献利润，batch成本按库存出入库计算移动加权平均，L1/L2/L3按字段完整度关闭不可用诊断，实验CSV复用主分析成本与利润口径，对照SKU实验按净效果给出结论，退款损失率统一使用含平台补贴分母。
 - 合并前第四轮修复：对照SKU实验使用正确样本量字段；L1看板和SKU详情展示基础毛利；实验从策略继承分析批次并只使用对应批次成本。
+- V0.1.1公网演示版：一键进入演示店铺、每浏览器会话临时演示数据、演示任务引导、预置实验复盘、上传安全限制、24小时临时数据清理、健康检查、基础埋点和公网错误脱敏。
 
 ## 未实现功能
 
 - 正式 ERP 连接器和平台 API 授权。
+- 正式注册登录和身份认证。
 - 后台截图识别。
 - 大模型解释层和 Prompt 评测。
 - PDF报告。
@@ -44,8 +71,26 @@ V0.1 支持通过 CSV 独立运行，不接 ERP、不接抖店 API、不执行�
 8. 数据完整度分为 L1/L2/L3：L1 只开放基础毛利，并返回 `gross_profit`、`gross_margin`、`unit_gross_profit`；L2 开放贡献利润、推广和退款；L3 开放库存、转化和限价诊断。缺字段不会通过补 0 继续生成完整诊断。
 9. 实验CSV自动分析复用主分析的成本解析与利润计算服务。实验从所选策略继承 `analysis_run_id` 与 `upload_batch_id`，只使用该分析批次的成本。对照SKU实验按“实验SKU前后变化 - 对照SKU同期变化”的净效果生成最终建议。
 10. 开发期租户隔离通过请求头 `X-Tenant-ID` 实现，默认 `local-dev`。这是本地开发和演示用的逻辑隔离，不等同生产身份认证，不建议直接用于公网多商家敏感数据。
+11. 公网演示模式通过 `PUBLIC_DEMO_MODE=true` 开启。演示店铺按匿名浏览器会话隔离，临时数据默认24小时过期；上传功能仅用于模板测试，服务器会拒绝非CSV、超过大小/行数限制或含明显个人敏感信息的文件。
 
 ## 本地运行
+
+### 环境要求
+
+- Python 3.10+
+- 推荐使用 Python 3.12
+- Node.js 20+
+
+macOS 系统自带的 Python 3.9 可能无法正确解析当前 SQLAlchemy 模型类型注解，建议通过 Homebrew、pyenv 或虚拟环境使用 Python 3.12：
+
+```bash
+# Homebrew
+brew install python@3.12
+
+# 或 pyenv
+pyenv install 3.12
+pyenv local 3.12
+```
 
 ### 1. 安装后端依赖
 
@@ -79,6 +124,34 @@ npm run dev
 - 后端：`http://localhost:8000`
 - API文档：`http://localhost:8000/docs`
 
+### 公网演示模式
+
+```bash
+cp .env.example .env
+npm run init-db
+npm run dev
+```
+
+`.env.example` 中默认给出公网演示相关配置：
+
+- `PUBLIC_DEMO_MODE=true`
+- `DEMO_DATA_RETENTION_HOURS=24`
+- `MAX_UPLOAD_MB=5`
+- `MAX_UPLOAD_ROWS=5000`
+- `CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000`
+
+健康检查：
+
+```bash
+curl http://localhost:8000/health
+```
+
+临时演示数据清理：
+
+```bash
+python3 scripts/cleanup_demo_data.py
+```
+
 ## 测试
 
 ```bash
@@ -87,8 +160,8 @@ python3 -m pytest backend/tests -q
 
 当前结果：
 
-- 测试数量：34
-- 通过数量：34
+- 测试数量：45
+- 通过数量：45
 - 失败数量：0
 
 ## 项目结构
@@ -134,6 +207,101 @@ Docker上传目录统一挂载为：
 ```text
 ./storage:/app/storage
 ```
+
+### Vercel + Railway公网演示部署
+
+推荐用 Railway 部署 FastAPI 后端，用 Vercel 部署 Next.js 前端。该方案面向作品集、面试展示和受控用户测试，不适合作为真实多商家生产环境。
+
+#### Railway后端
+
+在 Railway 新建项目，从 GitHub 导入：
+
+```text
+wubei3182-crypto/merchlab-v0.1
+```
+
+选择分支：
+
+```text
+release/v0.1.1-public-demo
+```
+
+项目根目录保持仓库根目录。仓库已包含 `railway.json`，配置如下：
+
+- 构建命令：`pip install -r requirements.txt`
+- 启动命令：`uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT`
+- 健康检查：`/health`
+
+创建 Railway Volume，并挂载到：
+
+```text
+/app/data
+```
+
+Railway 环境变量建议设置：
+
+```text
+APP_VERSION=0.1.1
+PUBLIC_DEMO_MODE=true
+DATABASE_URL=sqlite:////app/data/merchlab.db
+STORAGE_PATH=/app/data/uploads
+DEMO_DATA_RETENTION_HOURS=24
+MAX_UPLOAD_MB=5
+MAX_UPLOAD_ROWS=5000
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+```
+
+部署完成后访问：
+
+```text
+https://你的Railway后端域名/health
+```
+
+应返回：
+
+```json
+{
+  "status": "ok",
+  "database": "connected",
+  "version": "0.1.1",
+  "environment": "public-demo"
+}
+```
+
+公网演示模式会关闭 `/docs`、`/redoc` 和 OpenAPI 地址，并隐藏内部错误细节。
+
+#### Vercel前端
+
+在 Vercel 导入同一 GitHub 仓库，关键设置：
+
+```text
+Root Directory: frontend
+Framework Preset: Next.js
+```
+
+前端环境变量：
+
+```text
+NEXT_PUBLIC_API_BASE=https://你的Railway后端域名
+```
+
+部署完成后，回到 Railway 更新后端 CORS：
+
+```text
+CORS_ORIGINS=https://你的Vercel域名,http://localhost:3000,http://127.0.0.1:3000
+```
+
+#### 公网验收步骤
+
+1. 打开 Vercel 前端首页。
+2. 点击“一键体验演示店铺”。
+3. 确认页面展示“演示数据”标识。
+4. 查看经营总览、风险SKU、诊断中心和策略机会池。
+5. 创建演示实验并查看预置实验复盘。
+6. 访问 Railway `/health`，确认数据库连接正常。
+7. 测试“立即删除测试数据”和“重置演示店铺”。
+
+公网演示版上传入口仅用于模板测试。请勿上传真实订单、客户信息、供应商报价、手机号、地址或其他敏感经营数据。
 
 ## 数据库迁移说明
 

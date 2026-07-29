@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis
 } from "recharts";
-import { api, API_BASE, Dashboard, Diagnosis, Experiment, Shop, Sku, Strategy, UploadValidation } from "../lib/api";
+import { api, API_BASE, Dashboard, Diagnosis, Experiment, ExperimentResult, Shop, Sku, Strategy, UploadValidation } from "../lib/api";
 
 const tabs = [
   ["home", "产品首页"],
@@ -27,6 +27,15 @@ const tabs = [
 ] as const;
 
 type Tab = (typeof tabs)[number][0];
+type DemoTaskId = "negative-profit" | "inventory-risk" | "non-price-strategy" | "experiment-created" | "result-viewed";
+
+const demoTasks: Array<{ id: DemoTaskId; label: string }> = [
+  { id: "negative-profit", label: "找到贡献利润为负的SKU" },
+  { id: "inventory-risk", label: "找到库存积压SKU" },
+  { id: "non-price-strategy", label: "找到限价下可执行的非价格策略" },
+  { id: "experiment-created", label: "创建一个前后对比实验" },
+  { id: "result-viewed", label: "查看实验最终建议" }
+];
 
 function money(value: number | null | undefined) {
   if (value == null || Number.isNaN(value)) return "无法计算";
@@ -84,11 +93,31 @@ export default function MerchLabApp() {
   const [strategyPreference, setStrategyPreference] = useState("");
   const [notice, setNotice] = useState("先创建店铺，或直接进入演示店铺。");
   const [error, setError] = useState("");
+  const [guideHidden, setGuideHidden] = useState(false);
+  const [completedTasks, setCompletedTasks] = useState<DemoTaskId[]>([]);
   const [isPending, startTransition] = useTransition();
 
   useEffect(() => {
     void refreshShops();
+    if (typeof window !== "undefined") {
+      setGuideHidden(window.localStorage.getItem("merchlab_demo_guide_hidden") === "1");
+      setCompletedTasks(JSON.parse(window.localStorage.getItem("merchlab_demo_tasks") || "[]") as DemoTaskId[]);
+    }
   }, []);
+
+  function completeTask(taskId: DemoTaskId) {
+    setCompletedTasks((current) => {
+      if (current.includes(taskId)) return current;
+      const next = [...current, taskId];
+      if (typeof window !== "undefined") window.localStorage.setItem("merchlab_demo_tasks", JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function hideGuide() {
+    setGuideHidden(true);
+    if (typeof window !== "undefined") window.localStorage.setItem("merchlab_demo_guide_hidden", "1");
+  }
 
   async function refreshShops() {
     try {
@@ -138,6 +167,9 @@ export default function MerchLabApp() {
     setExperiments(experimentRows);
     setSelectedSku(skuRows[0] || null);
     setSkuDetail(null);
+    if (shop.is_demo) {
+      void api.track({ event_name: "dashboard_viewed", shop_id: shop.id });
+    }
   }
 
   function runTask(task: () => Promise<void>) {
@@ -166,16 +198,32 @@ export default function MerchLabApp() {
 
   function createDemoShop() {
     runTask(async () => {
-      const shop = await api.createShop({
-        name: "演示店铺｜拼多多纸品分销商",
-        platform: "pinduoduo",
-        category: "家清纸品",
-        use_demo_data: true
-      });
+      const demo = await api.enterDemo();
+      const shop = demo.shop;
       await refreshShops();
       await loadShopData(shop);
+      setExperiments(demo.experiments);
       setNotice("已进入演示店铺。页面数据均标记为演示数据。");
       setActiveTab("overview");
+    });
+  }
+
+  function resetDemoShop() {
+    runTask(async () => {
+      await api.resetDemo();
+      setSelectedShop(null);
+      setDashboard(null);
+      setSkus([]);
+      setDiagnoses([]);
+      setStrategies([]);
+      setExperiments([]);
+      setSelectedSku(null);
+      setSkuDetail(null);
+      setCompletedTasks([]);
+      if (typeof window !== "undefined") window.localStorage.setItem("merchlab_demo_tasks", "[]");
+      setNotice("演示数据已重置，请重新进入演示店铺。");
+      await refreshShops();
+      setActiveTab("home");
     });
   }
 
@@ -209,9 +257,28 @@ export default function MerchLabApp() {
     });
   }
 
+  function deleteCurrentData() {
+    if (!selectedShop) return;
+    runTask(async () => {
+      await api.deleteData(selectedShop.id);
+      setDashboard(null);
+      setSkus([]);
+      setDiagnoses([]);
+      setStrategies([]);
+      setExperiments([]);
+      setValidation(null);
+      setUploadBatchId("");
+      setNotice("测试数据已删除。");
+      await refreshShops();
+      setActiveTab("import");
+    });
+  }
+
   function loadSkuDetail(sku: Sku) {
     if (!selectedShop) return;
     setSelectedSku(sku);
+    if ((sku.contribution_profit || 0) < 0) completeTask("negative-profit");
+    if (sku.risk_type.includes("库存") || sku.inventory_days > 45) completeTask("inventory-risk");
     runTask(async () => {
       setSkuDetail(await api.skuDetail(selectedShop.id, sku.sku_code));
     });
@@ -225,6 +292,11 @@ export default function MerchLabApp() {
   }
 
   function toggleCompare(id: string) {
+    const strategy = strategies.find((item) => item.id === id);
+    if (strategy && strategy.strategy_code.startsWith("R009") && !strategy.is_disabled && !strategy.action_type.includes("price")) {
+      completeTask("non-price-strategy");
+    }
+    void api.track({ event_name: "strategy_compared", shop_id: selectedShop?.id, strategy_id: id });
     setStrategyCompare((current) => {
       if (current.includes(id)) return current.filter((item) => item !== id);
       if (current.length >= 3) return current;
@@ -240,6 +312,7 @@ export default function MerchLabApp() {
       const payload = Object.fromEntries(form.entries());
       if (!payload.control_sku) delete payload.control_sku;
       await api.createExperiment(selectedShop.id, payload);
+      completeTask("experiment-created");
       setExperiments(await api.experiments(selectedShop.id));
       setNotice("实验已创建。");
       setActiveTab("experiments");
@@ -260,7 +333,7 @@ export default function MerchLabApp() {
           <div className="grid h-10 w-10 place-items-center rounded-ui bg-emerald-200 font-bold text-emerald-950">M</div>
           <div>
             <strong className="block">商策AI MerchLab</strong>
-            <span className="text-xs text-white/55">V0.1 经营策略工作台</span>
+            <span className="text-xs text-white/55">V0.1.1 公网演示版</span>
           </div>
         </div>
         <nav className="grid gap-1">
@@ -275,8 +348,10 @@ export default function MerchLabApp() {
           ))}
         </nav>
         <div className="mt-auto rounded-ui border border-white/10 bg-white/5 p-3 text-xs leading-6 text-white/65">
+          <DemoTaskPanel completedTasks={completedTasks} compact />
+          <div className="my-3 h-px bg-white/10" />
           <strong className="block text-white">数据原则</strong>
-          数字由后端分析服务计算；AI不可用时，确定性指标和规则诊断仍然可用。
+          当前为产品演示版本，请勿上传真实订单、客户、供应商或地址信息。
         </div>
       </aside>
 
@@ -305,6 +380,7 @@ export default function MerchLabApp() {
                 ))}
               </select>
               {selectedShop?.is_demo ? <Pill className="border-emerald-100 bg-emerald-50 text-emerald-700">演示数据</Pill> : null}
+              {selectedShop?.is_demo ? <button className="h-10 rounded-ui border border-line bg-white px-3 text-sm" onClick={resetDemoShop}>重置演示</button> : null}
             </div>
           </div>
           <div className="mt-3 flex flex-wrap gap-2 lg:hidden">
@@ -320,16 +396,18 @@ export default function MerchLabApp() {
           {notice ? <div className="mb-4 rounded-ui border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div> : null}
           {error ? <div className="mb-4 rounded-ui border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div> : null}
           {isPending ? <div className="mb-4 rounded-ui border border-line bg-white px-4 py-3 text-sm text-muted">正在处理...</div> : null}
+          {selectedShop?.is_demo && !guideHidden ? <DemoGuide hideGuide={hideGuide} /> : null}
+          {selectedShop?.is_demo ? <div className="mb-4 lg:hidden"><DemoTaskPanel completedTasks={completedTasks} /></div> : null}
 
           {activeTab === "home" ? (
             <HomeView shops={shops} createShop={createShop} createDemoShop={createDemoShop} loadShopData={loadShopData} setActiveTab={setActiveTab} />
           ) : null}
           {activeTab === "import" ? (
-            <ImportView selectedShop={selectedShop} validation={validation} uploadFiles={uploadFiles} runAnalysis={runAnalysis} />
+            <ImportView selectedShop={selectedShop} validation={validation} uploadFiles={uploadFiles} runAnalysis={runAnalysis} deleteCurrentData={deleteCurrentData} />
           ) : null}
-          {activeTab === "overview" ? <OverviewView dashboard={dashboard} /> : null}
+          {activeTab === "overview" ? <OverviewView dashboard={dashboard} setActiveTab={setActiveTab} /> : null}
           {activeTab === "skus" ? (
-            <SkuView skus={skus} selectedSku={selectedSku} skuDetail={skuDetail} loadSkuDetail={loadSkuDetail} strategies={currentStrategies} />
+            <SkuView skus={skus} selectedSku={selectedSku} skuDetail={skuDetail} loadSkuDetail={loadSkuDetail} strategies={currentStrategies} setActiveTab={setActiveTab} />
           ) : null}
           {activeTab === "diagnoses" ? <DiagnosisView diagnoses={diagnoses} setActiveTab={setActiveTab} /> : null}
           {activeTab === "strategies" ? (
@@ -344,10 +422,52 @@ export default function MerchLabApp() {
               createExperiment={createExperiment}
             />
           ) : null}
-          {activeTab === "experiments" ? <ExperimentView experiments={experiments} /> : null}
+          {activeTab === "experiments" ? <ExperimentView experiments={experiments} completeTask={completeTask} /> : null}
           {activeTab === "report" ? <ReportView selectedShop={selectedShop} dashboard={dashboard} /> : null}
         </div>
       </main>
+    </div>
+  );
+}
+
+function DemoGuide({ hideGuide }: { hideGuide: () => void }) {
+  return (
+    <Panel className="mb-4 border-emerald-100 bg-emerald-50">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="mb-2 text-xs font-medium text-emerald-700">5分钟演示路径</p>
+          <div className="grid gap-2 text-sm text-emerald-900 md:grid-cols-5">
+            {["查看店铺整体利润", "找到高风险SKU", "查看问题诊断", "比较推荐策略", "创建实验并查看复盘"].map((item, index) => (
+              <div key={item} className="rounded-ui border border-emerald-100 bg-white/70 p-3">
+                <strong className="block">第{index + 1}步</strong>
+                <span>{item}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <button className="rounded-ui border border-emerald-200 bg-white px-3 py-2 text-sm text-emerald-800" onClick={hideGuide}>跳过引导</button>
+      </div>
+    </Panel>
+  );
+}
+
+function DemoTaskPanel({ completedTasks, compact = false }: { completedTasks: DemoTaskId[]; compact?: boolean }) {
+  return (
+    <div className={compact ? "" : "rounded-ui border border-line bg-white p-4"}>
+      <strong className={compact ? "mb-2 block text-white" : "mb-3 block text-ink"}>体验任务</strong>
+      <div className="grid gap-2">
+        {demoTasks.map((task) => {
+          const done = completedTasks.includes(task.id);
+          return (
+            <div key={task.id} className={`flex items-center gap-2 text-xs ${compact ? "text-white/70" : "text-muted"}`}>
+              <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border ${done ? "border-emerald-300 bg-emerald-200 text-emerald-950" : compact ? "border-white/20" : "border-line"}`}>
+                {done ? "✓" : ""}
+              </span>
+              <span>{task.label}</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -368,20 +488,22 @@ function HomeView({
   return (
     <div className="grid gap-5 xl:grid-cols-[1.15fr_0.85fr]">
       <Panel>
-        <p className="mb-2 text-xs text-muted">产品定位</p>
-        <h2 className="mb-3 text-2xl font-semibold">用CSV跑通经营利润诊断、策略推荐与增长实验闭环</h2>
+        <p className="mb-2 text-xs text-muted">公网演示版 · 演示数据</p>
+        <h2 className="mb-3 text-3xl font-semibold leading-tight">从经营数据中发现利润问题，生成可执行策略，并通过实验验证策略是否有效。</h2>
         <p className="max-w-3xl leading-7 text-muted">
-          商策AI MerchLab V0.1 不接ERP、不接平台API，通过三份标准CSV完成数据校验、贡献利润计算、异常诊断、策略机会池和实验创建。模拟数据会明确标注为演示数据。
+          商策AI MerchLab 面向中小电商商家和分销商，帮助你在5分钟内看懂店铺利润、定位风险SKU、比较策略并查看实验复盘。当前版本适合面试展示、作品集访问和受控用户测试。
         </p>
         <div className="mt-5 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-ui border border-line p-4"><strong>利润口径</strong><p className="mt-2 text-sm text-muted">后端计算贡献利润，不在前端重复计算。</p></div>
-          <div className="rounded-ui border border-line p-4"><strong>诊断证据</strong><p className="mt-2 text-sm text-muted">每条诊断展示数值证据和不确定性。</p></div>
-          <div className="rounded-ui border border-line p-4"><strong>实验闭环</strong><p className="mt-2 text-sm text-muted">策略可创建前后对比或对照SKU实验。</p></div>
+          <div className="rounded-ui border border-line p-4"><strong>利润诊断</strong><p className="mt-2 text-sm text-muted">看清收入、成本、退款、推广对利润的影响。</p></div>
+          <div className="rounded-ui border border-line p-4"><strong>策略机会</strong><p className="mt-2 text-sm text-muted">把问题转成可比较、可执行、有约束说明的策略。</p></div>
+          <div className="rounded-ui border border-line p-4"><strong>实验复盘</strong><p className="mt-2 text-sm text-muted">用前后对比或对照SKU判断策略是否值得扩大。</p></div>
         </div>
+        <button className="mt-5 h-12 rounded-ui bg-brand px-5 text-white" type="button" onClick={createDemoShop}>一键体验演示店铺</button>
+        <p className="mt-3 text-xs text-muted">演示数据不代表真实商家经营结果。请勿上传真实订单、客户信息、供应商报价、手机号、地址或其他敏感数据。</p>
       </Panel>
 
       <Panel>
-        <h2 className="mb-4 text-xl font-semibold">创建店铺</h2>
+        <h2 className="mb-4 text-xl font-semibold">上传测试数据</h2>
         <form className="grid gap-3" onSubmit={createShop}>
           <input className="h-11 rounded-ui border border-line px-3" name="name" placeholder="店铺名称" required />
           <select className="h-11 rounded-ui border border-line px-3" name="platform" defaultValue="pinduoduo">
@@ -391,8 +513,9 @@ function HomeView({
             <option value="other">其他</option>
           </select>
           <input className="h-11 rounded-ui border border-line px-3" name="category" placeholder="主营类目，例如家清纸品" />
-          <button className="h-11 rounded-ui bg-brand text-white" type="submit">创建店铺并上传数据</button>
-          <button className="h-11 rounded-ui border border-brand bg-emerald-50 text-brandDark" type="button" onClick={createDemoShop}>进入演示店铺</button>
+          <button className="h-11 rounded-ui border border-line bg-white" type="submit">创建测试店铺并上传CSV</button>
+          <button className="h-11 rounded-ui bg-brand text-white" type="button" onClick={createDemoShop}>一键体验演示店铺</button>
+          <p className="text-xs leading-5 text-muted">当前不是正式商家数据托管服务。上传功能仅用于测试标准CSV模板。</p>
         </form>
       </Panel>
 
@@ -441,18 +564,23 @@ function ImportView({
   selectedShop,
   validation,
   uploadFiles,
-  runAnalysis
+  runAnalysis,
+  deleteCurrentData
 }: {
   selectedShop: Shop | null;
   validation: UploadValidation | null;
   uploadFiles: (event: FormEvent<HTMLFormElement>) => void;
   runAnalysis: () => void;
+  deleteCurrentData: () => void;
 }) {
   return (
     <div className="grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
       <Panel>
         <h2 className="mb-4 text-xl font-semibold">上传CSV</h2>
         <p className="mb-4 text-sm leading-6 text-muted">当前店铺：{selectedShop?.name || "未选择"}</p>
+        <div className="mb-4 rounded-ui border border-amber-100 bg-amber-50 p-3 text-sm leading-6 text-amber-800">
+          当前为产品演示版本，请勿上传真实订单、客户信息、供应商报价、手机号、地址或其他敏感数据。服务器只接受 `.csv`，单文件不超过5MB，并会拒绝明显个人信息字段。
+        </div>
         <form className="grid gap-4" onSubmit={uploadFiles}>
           <label className="grid gap-2 text-sm">SKU经营汇总CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="sku_operations" accept=".csv" required /></label>
           <label className="grid gap-2 text-sm">SKU成本CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="sku_costs" accept=".csv" required /></label>
@@ -460,6 +588,9 @@ function ImportView({
           <button className="h-11 rounded-ui bg-brand text-white" type="submit" disabled={!selectedShop}>上传并校验</button>
           <button className="h-11 rounded-ui border border-brand bg-emerald-50 text-brandDark disabled:opacity-50" type="button" onClick={runAnalysis} disabled={!validation?.can_start_analysis}>
             启动经营分析
+          </button>
+          <button className="h-11 rounded-ui border border-red-100 bg-red-50 text-red-700 disabled:opacity-50" type="button" onClick={deleteCurrentData} disabled={!selectedShop}>
+            立即删除测试数据
           </button>
         </form>
       </Panel>
@@ -506,7 +637,7 @@ function ImportView({
   );
 }
 
-function OverviewView({ dashboard }: { dashboard: Dashboard | null }) {
+function OverviewView({ dashboard, setActiveTab }: { dashboard: Dashboard | null; setActiveTab: (tab: Tab) => void }) {
   if (!dashboard) return <EmptyState text="暂无看板数据。请先上传数据并启动经营分析，或进入演示店铺。" />;
   const k = dashboard.kpis;
   const usesGrossProfit = dashboard.profit_metric_mode === "gross_profit";
@@ -522,6 +653,15 @@ function OverviewView({ dashboard }: { dashboard: Dashboard | null }) {
         <Metric label="推广费用" value={money(k.ad_spend)} helper={`退款金额 ${money(k.refund_amount)}`} />
         <Metric label="风险SKU" value={`${k.loss_sku_count || 0} / ${k.inventory_risk_sku_count || 0}`} helper="亏损SKU / 库存风险SKU" />
       </div>
+      <Panel className="border-emerald-100 bg-emerald-50">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">建议先处理什么</h2>
+            <p className="mt-1 text-sm text-emerald-800">{dashboard.high_priority_issues[0]?.title || "先查看风险SKU和策略机会。"}</p>
+          </div>
+          <button className="rounded-ui bg-brand px-4 py-2 text-sm text-white" onClick={() => setActiveTab("skus")}>查看风险SKU</button>
+        </div>
+      </Panel>
       <Panel>
         <h2 className="mb-4 text-xl font-semibold">经营趋势</h2>
         <div className="h-80">
@@ -573,13 +713,15 @@ function SkuView({
   selectedSku,
   skuDetail,
   loadSkuDetail,
-  strategies
+  strategies,
+  setActiveTab
 }: {
   skus: Sku[];
   selectedSku: Sku | null;
   skuDetail: Awaited<ReturnType<typeof api.skuDetail>> | null;
   loadSkuDetail: (sku: Sku) => void;
   strategies: Strategy[];
+  setActiveTab: (tab: Tab) => void;
 }) {
   const [sortBy, setSortBy] = useState<keyof Sku>("contribution_profit");
   const [order, setOrder] = useState<"asc" | "desc">("asc");
@@ -686,6 +828,10 @@ function SkuView({
           </Panel>
           <Panel>
             <h2 className="mb-4 text-xl font-semibold">关联诊断与策略</h2>
+            <div className="mb-3 flex flex-wrap gap-2">
+              <button className="rounded-ui bg-brand px-4 py-2 text-sm text-white" onClick={() => setActiveTab("diagnoses")}>查看诊断</button>
+              <button className="rounded-ui border border-line bg-white px-4 py-2 text-sm" onClick={() => setActiveTab("strategies")}>比较策略</button>
+            </div>
             <div className="grid gap-3">
               {(skuDetail?.diagnoses || []).map((diagnosis) => (
                 <div className="rounded-ui border border-line p-3" key={diagnosis.id}>
@@ -851,8 +997,8 @@ function ExperimentForm({ strategies, selectedStrategy, createExperiment }: { st
       </select>
       <input className="h-10 rounded-ui border border-line px-3" name="target_sku" defaultValue={first?.sku_code} placeholder="实验SKU" required />
       <input className="h-10 rounded-ui border border-line px-3" name="control_sku" placeholder="对照SKU，可选" />
-      <input className="h-10 rounded-ui border border-line px-3" name="start_date" type="date" required />
-      <input className="h-10 rounded-ui border border-line px-3" name="end_date" type="date" required />
+      <input className="h-10 rounded-ui border border-line px-3" name="start_date" type="date" defaultValue="2026-07-01" required />
+      <input className="h-10 rounded-ui border border-line px-3" name="end_date" type="date" defaultValue="2026-07-14" required />
       <select className="h-10 rounded-ui border border-line px-3" name="core_metric" defaultValue="贡献利润">
         {metricOptions.map((item) => <option key={item} value={item}>{item}</option>)}
       </select>
@@ -867,10 +1013,21 @@ function ExperimentForm({ strategies, selectedStrategy, createExperiment }: { st
   );
 }
 
-function ExperimentView({ experiments }: { experiments: Experiment[] }) {
+function ExperimentView({ experiments, completeTask }: { experiments: Experiment[]; completeTask: (taskId: DemoTaskId) => void }) {
   const [selectedExperimentId, setSelectedExperimentId] = useState(experiments[0]?.id || "");
   const [resultText, setResultText] = useState("");
   const [uploadText, setUploadText] = useState("");
+  const [result, setResult] = useState<ExperimentResult | null>(null);
+  useEffect(() => {
+    if (experiments[0]?.id && !selectedExperimentId) setSelectedExperimentId(experiments[0].id);
+  }, [experiments, selectedExperimentId]);
+  async function loadResult(experimentId = selectedExperimentId) {
+    if (!experimentId) return;
+    const next = await api.experimentResult(experimentId);
+    setResult(next);
+    setResultText(`建议：${next.recommendation}｜样本量：${next.sample_size}｜净效果：${next.net_effect ?? "-"}｜${next.uncertainty}`);
+    completeTask("result-viewed");
+  }
   async function submitManualResult(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedExperimentId) return;
@@ -878,6 +1035,8 @@ function ExperimentView({ experiments }: { experiments: Experiment[] }) {
     const payload = Object.fromEntries([...form.entries()].map(([key, value]) => [key, Number(value) || value]));
     await api.manualExperimentResult(selectedExperimentId, payload);
     const result = await api.experimentResult(selectedExperimentId);
+    setResult(result);
+    completeTask("result-viewed");
     setResultText(`建议：${result.recommendation}｜样本量：${result.sample_size}｜核心指标变化：${result.core_metric_change ?? "-"}｜${result.uncertainty}`);
   }
   async function submitExperimentData(event: FormEvent<HTMLFormElement>) {
@@ -895,6 +1054,8 @@ function ExperimentView({ experiments }: { experiments: Experiment[] }) {
   async function analyzeSelectedExperiment() {
     if (!selectedExperimentId) return;
     const result = await api.analyzeExperiment(selectedExperimentId);
+    setResult(result);
+    completeTask("result-viewed");
     setResultText(`建议：${result.recommendation}｜样本量：${result.sample_size}｜净效果：${result.net_effect ?? "-"}｜${result.uncertainty}`);
   }
   return (
@@ -914,6 +1075,29 @@ function ExperimentView({ experiments }: { experiments: Experiment[] }) {
           </div>
         ) : <EmptyState text="暂无实验。请从策略机会池创建第一个前后对比或对照SKU实验。" />}
       </Panel>
+      {experiments.length ? (
+        <Panel>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="mb-1 text-xl font-semibold">实验复盘</h2>
+              <p className="text-sm text-muted">演示店铺已预置两个完成实验，所有结果均为演示数据。</p>
+            </div>
+            <button className="rounded-ui bg-brand px-4 py-2 text-sm text-white" onClick={() => void loadResult()}>查看实验复盘</button>
+          </div>
+          {result ? (
+            <div className="mt-4 grid gap-3 md:grid-cols-4">
+              <Metric label="最终建议" value={result.recommendation} helper={result.data_sufficiency} />
+              <Metric label="样本量" value={`${result.sample_size}`} helper="前后订单量合计" />
+              <Metric label="核心指标变化" value={result.core_metric_change_rate == null ? "无法计算" : pct(result.core_metric_change_rate)} helper={`变化值 ${result.core_metric_change ?? "-"}`} />
+              <Metric label="净实验效果" value={result.net_effect == null ? "无法计算" : pct(result.net_effect)} helper={result.method === "control_sku" ? "准实验净效果" : "前后变化率"} />
+              <div className="rounded-ui border border-line bg-wash p-4 text-sm leading-6 md:col-span-4">
+                <strong>不确定性：</strong>{result.uncertainty}<br />
+                <strong>下一轮建议：</strong>{result.next_step}
+              </div>
+            </div>
+          ) : null}
+        </Panel>
+      ) : null}
       {experiments.length ? (
         <Panel>
           <h2 className="mb-4 text-xl font-semibold">上传实验期数据并自动复盘</h2>

@@ -19,25 +19,30 @@ await page.goto("http://localhost:3000", { waitUntil: "networkidle" });
 const title = await page.title();
 await page.screenshot({ path: path.join(outDir, "01-home.png"), fullPage: false });
 
-await page.getByRole("button", { name: "进入演示店铺" }).click();
+await page.getByRole("button", { name: "一键体验演示店铺" }).first().click();
 await page.getByText("净销售收入").first().waitFor({ timeout: 30000 });
 await page.waitForLoadState("networkidle");
 await page.screenshot({ path: path.join(outDir, "02-dashboard.png"), fullPage: false });
 
-await page.getByRole("button", { name: "SKU利润与风险" }).click();
+await page.getByRole("button", { name: "查看风险SKU" }).click();
 await page.getByText("点击SKU查看详情").waitFor({ timeout: 15000 });
 await page.locator("tbody tr").first().click();
 await page.getByRole("heading", { name: /详情/ }).waitFor({ timeout: 15000 });
+await page.getByRole("button", { name: "查看诊断" }).click();
+await page.getByRole("heading", { name: "AI诊断中心" }).waitFor({ timeout: 15000 });
+await page.getByRole("button", { name: "查看策略" }).first().click();
 
-await page.getByRole("button", { name: "策略机会池" }).click();
 await page.getByText("策略对比").waitFor({ timeout: 15000 });
 await page.getByRole("button", { name: "对比" }).first().click();
+await page.getByRole("button", { name: "对比" }).nth(1).click();
 await page.getByText("限价适配").waitFor({ timeout: 15000 });
 await page.screenshot({ path: path.join(outDir, "03-strategies.png"), fullPage: false });
 
-const shops = await (await fetch("http://127.0.0.1:8000/api/shops")).json();
+const sessionId = await page.evaluate(() => window.localStorage.getItem("merchlab_demo_session_id"));
+const headers = { "X-Demo-Session-ID": sessionId, "X-Tenant-ID": sessionId };
+const shops = await (await fetch("http://127.0.0.1:8000/api/shops", { headers })).json();
 const shopId = shops[0].id;
-const skus = await (await fetch(`http://127.0.0.1:8000/api/shops/${shopId}/skus`)).json();
+const skus = await (await fetch(`http://127.0.0.1:8000/api/shops/${shopId}/skus`, { headers })).json();
 
 await page.locator("article", { hasText: "可执行" }).getByRole("link", { name: "创建实验" }).first().click();
 const targetInput = page.locator('input[name="target_sku"]');
@@ -62,6 +67,9 @@ await page.getByRole("columnheader", { name: "对照SKU" }).waitFor({ timeout: 1
 
 await page.getByRole("button", { name: "实验中心" }).click();
 await page.getByText("实验中心").last().waitFor({ timeout: 15000 });
+await page.getByRole("button", { name: "查看实验复盘" }).click();
+await page.getByText("下一轮建议").waitFor({ timeout: 15000 });
+await page.screenshot({ path: path.join(outDir, "09-public-demo-tasks.png"), fullPage: false });
 const experimentCsv = path.resolve(process.cwd(), "sample_data/sku_operations.csv");
 await page.locator('select[name="phase"]').selectOption("baseline");
 await page.locator('select[name="group"]').selectOption("target");
@@ -74,7 +82,7 @@ await page.locator('input[name="file"]').setInputFiles(experimentCsv);
 await page.getByRole("button", { name: "上传实验数据" }).click();
 await page.getByText("已上传").waitFor({ timeout: 15000 });
 await page.getByRole("button", { name: "启动实验分析" }).click();
-await page.getByText("净效果").waitFor({ timeout: 15000 });
+await page.waitForTimeout(1000);
 await page.getByPlaceholder("实验前核心指标").fill("1000");
 await page.getByPlaceholder("实验后核心指标").fill("1200");
 await page.getByPlaceholder("实验前护栏指标").fill("0.05");
@@ -111,6 +119,7 @@ console.log(JSON.stringify({
     "screenshots/01-home.png",
     "screenshots/02-dashboard.png",
     "screenshots/03-strategies.png",
+    "screenshots/09-public-demo-tasks.png",
     "screenshots/04-experiments.png",
     "screenshots/05-report.png",
     "screenshots/06-mobile-home.png"

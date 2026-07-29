@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import uuid
 from pathlib import Path
 from typing import BinaryIO
 
 import pandas as pd
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app import models
@@ -21,6 +23,11 @@ FILE_TYPE_TO_MODEL = {
     "sku_costs": models.SkuCost,
     "refunds_reviews": models.RefundEvent,
 }
+
+ALLOWED_CONTENT_TYPES = {"text/csv", "application/csv", "application/vnd.ms-excel", "text/plain"}
+SENSITIVE_FIELD_TOKENS = ("手机号", "手机", "电话", "身份证", "收货地址", "详细地址", "address", "phone", "mobile", "id_card", "identity")
+PHONE_RE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
+ID_CARD_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 
 
 def jsonable(value):
@@ -49,29 +56,35 @@ class DataUploadService:
         stored = self._copy_files(shop.id, upload_id, files)
         return self._validate_and_store(db, shop, upload_id, stored)
 
-    def save_uploaded_files(self, db: Session, shop: models.Shop, upload_files: dict[str, tuple[str, BinaryIO]]) -> tuple[str, UploadValidationRead]:
+    def save_uploaded_files(self, db: Session, shop: models.Shop, upload_files: dict[str, tuple[str, BinaryIO, str | None]]) -> tuple[str, UploadValidationRead]:
         upload_id = str(uuid.uuid4())
         batch_dir = self.settings.upload_dir / shop.id / upload_id
         batch_dir.mkdir(parents=True, exist_ok=True)
         stored: dict[str, Path] = {}
-        for file_type, (filename, stream) in upload_files.items():
-            suffix = Path(filename).suffix or ".csv"
-            path = batch_dir / f"{file_type}{suffix}"
-            with path.open("wb") as handle:
-                shutil.copyfileobj(stream, handle)
+        for file_type, (filename, stream, content_type) in upload_files.items():
+            self._validate_upload_metadata(filename, content_type)
+            path = (batch_dir / f"{file_type}.csv").resolve()
+            if batch_dir.resolve() not in path.parents:
+                raise HTTPException(status_code=400, detail="文件名不合法。")
+            self._copy_with_size_limit(stream, path)
+            self._scan_csv_safety(path)
             stored[file_type] = path
         return self._validate_and_store(db, shop, upload_id, stored)
 
-    def validation_for_upload(self, db: Session, upload_id: str) -> UploadValidationRead | None:
-        records = db.query(models.DataUpload).filter_by(upload_batch_id=upload_id).all()
+    def validation_for_upload(self, db: Session, upload_id: str, tenant_id: str | None = None) -> UploadValidationRead | None:
+        query = db.query(models.DataUpload).filter_by(upload_batch_id=upload_id)
+        if tenant_id:
+            query = query.filter_by(tenant_id=tenant_id)
+        records = query.all()
         if not records:
             return None
         first = records[0].validation_result or {}
         return UploadValidationRead.model_validate(first)
 
-    def delete_shop_data(self, db: Session, shop: models.Shop) -> dict[str, int | str]:
+    def delete_shop_data(self, db: Session, shop: models.Shop, delete_shop: bool = False) -> dict[str, int | str]:
         deleted_records = 0
         for model in (
+            models.AnalyticsEvent,
             models.DataUpload,
             models.AnalysisRun,
             models.SkuDailyMetric,
@@ -87,9 +100,48 @@ class DataUploadService:
         ):
             deleted_records += db.query(model).filter_by(shop_id=shop.id, tenant_id=shop.tenant_id).delete()
         deleted_files = self._delete_upload_dir(shop.id)
-        shop.status = "created"
+        if delete_shop:
+            db.delete(shop)
+            deleted_records += 1
+        else:
+            shop.status = "created"
         db.commit()
         return {"shop_id": shop.id, "status": "deleted", "deleted_records": deleted_records, "deleted_files": deleted_files}
+
+    def _validate_upload_metadata(self, filename: str, content_type: str | None) -> None:
+        if Path(filename or "").suffix.lower() != ".csv":
+            raise HTTPException(status_code=400, detail="只允许上传CSV文件。")
+        if content_type and content_type.split(";")[0].strip().lower() not in ALLOWED_CONTENT_TYPES:
+            raise HTTPException(status_code=400, detail="文件类型不被支持，请上传CSV。")
+
+    def _copy_with_size_limit(self, stream: BinaryIO, path: Path) -> None:
+        max_bytes = self.settings.max_upload_mb * 1024 * 1024
+        written = 0
+        with path.open("wb") as handle:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    handle.close()
+                    path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail=f"单个CSV不能超过{self.settings.max_upload_mb}MB。")
+                handle.write(chunk)
+
+    def _scan_csv_safety(self, path: Path) -> None:
+        try:
+            frame = read_csv_flexible(path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="CSV无法读取，请检查编码和格式。") from exc
+        if len(frame) > self.settings.max_upload_rows:
+            raise HTTPException(status_code=413, detail=f"单个CSV不能超过{self.settings.max_upload_rows}行。")
+        columns = [str(column) for column in frame.columns]
+        if any(any(token.lower() in column.lower() for token in SENSITIVE_FIELD_TOKENS) for column in columns):
+            raise HTTPException(status_code=400, detail="演示版拒绝包含手机号、身份证号或详细地址等敏感字段的CSV。")
+        sample = frame.head(200).astype(str).to_csv(index=False)
+        if PHONE_RE.search(sample) or ID_CARD_RE.search(sample):
+            raise HTTPException(status_code=400, detail="演示版拒绝包含明显个人敏感信息的CSV。")
 
     def _delete_upload_dir(self, shop_id: str) -> int:
         root = self.settings.upload_dir.resolve()
