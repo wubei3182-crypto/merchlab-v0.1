@@ -8,7 +8,7 @@ services:
       - "8000:8000"
     volumes:
       - ./sample_data:/app/sample_data:ro
-      - ./backend/storage:/app/backend/storage
+      - ./storage:/app/storage
   frontend:
     image: node:20-alpine
     working_dir: /app/frontend

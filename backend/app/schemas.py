@@ -51,6 +51,10 @@ class UploadValidationRead(BaseModel):
     upload_id: str
     shop_id: str
     can_start_analysis: bool
+    completeness_level: str = "L3"
+    available_features: list[str] = Field(default_factory=list)
+    unavailable_features: list[str] = Field(default_factory=list)
+    missing_for_next_level: list[str] = Field(default_factory=list)
     files: list[FileValidationSummary]
     blocking_errors: list[ValidationIssue]
     warnings: list[ValidationIssue]
@@ -66,6 +70,7 @@ class UploadRead(BaseModel):
 class AnalysisRunRead(BaseModel):
     id: str
     shop_id: str
+    upload_batch_id: str | None = None
     status: str
     error_step: str | None = None
     error_message: str | None = None
@@ -75,10 +80,17 @@ class AnalysisRunRead(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class AnalysisRunCreate(BaseModel):
+    upload_batch_id: str
+
+
 class DashboardRead(BaseModel):
     shop_id: str
     analysis_id: str
+    upload_batch_id: str | None = None
     is_demo: bool
+    completeness_level: str = "L3"
+    profit_metric_mode: str = "contribution_profit"
     period: dict[str, str | None]
     kpis: dict[str, Any]
     trend: list[dict[str, Any]]
@@ -91,14 +103,23 @@ class SkuRead(BaseModel):
     sku_code: str
     sku_name: str
     net_sales_revenue: float
-    contribution_profit: float
-    contribution_margin: float
-    unit_contribution_profit: float
+    gross_profit: float | None = None
+    gross_margin: float | None = None
+    unit_gross_profit: float | None = None
+    contribution_profit: float | None = None
+    contribution_profit_lower: float | None = None
+    contribution_profit_upper: float | None = None
+    contribution_margin: float | None = None
+    contribution_margin_lower: float | None = None
+    contribution_margin_upper: float | None = None
+    unit_contribution_profit: float | None = None
     ad_roas: float
     refund_loss_rate: float
     inventory_days: float
     sku_segment: str
     risk_type: str
+    cost_confidence: str = "high"
+    profit_status: str = "calculated"
     raw: dict[str, Any]
 
     model_config = {"from_attributes": True}
@@ -127,10 +148,14 @@ class StrategyRead(BaseModel):
     id: str
     diagnosis_id: str | None
     sku_code: str
+    strategy_code: str
+    action_type: str
     issue_type: str
     strategy_name: str
     priority_score: float
     expected_impact: float
+    estimated_profit_impact_lower: float | None = None
+    estimated_profit_impact_upper: float | None = None
     data_confidence: float
     feasibility: float
     speed: float
@@ -140,6 +165,7 @@ class StrategyRead(BaseModel):
     disabled_reason: str | None
     reason: str
     recommended_action: str
+    recommended_experiment_method: str
     raw: dict[str, Any]
 
     model_config = {"from_attributes": True}
@@ -161,9 +187,55 @@ class ExperimentCreate(BaseModel):
     notes: str | None = None
 
 
+class ExperimentUpdate(BaseModel):
+    name: str | None = None
+    hypothesis: str | None = None
+    method: str | None = None
+    target_sku: str | None = None
+    control_sku: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    core_metric: str | None = None
+    guardrail_metric: str | None = None
+    stop_condition: str | None = None
+    notes: str | None = None
+    status: str | None = None
+
+
+class ManualExperimentResultCreate(BaseModel):
+    baseline_core_metric: float
+    treatment_core_metric: float
+    baseline_guardrail_metric: float
+    treatment_guardrail_metric: float
+    baseline_orders: int
+    treatment_orders: int
+    baseline_contribution_profit: float
+    treatment_contribution_profit: float
+    notes: str | None = None
+
+
+class ExperimentResultRead(BaseModel):
+    experiment_id: str
+    status: str
+    method: str
+    sample_size: int
+    core_metric_change: float | None = None
+    core_metric_change_rate: float | None = None
+    guardrail_metric_change: float | None = None
+    guardrail_metric_change_rate: float | None = None
+    contribution_profit_change: float | None = None
+    net_effect: float | None = None
+    data_sufficiency: str
+    recommendation: str
+    uncertainty: str
+    next_step: str
+
+
 class ExperimentRead(ExperimentCreate):
     id: str
     shop_id: str
+    analysis_run_id: str | None = None
+    upload_batch_id: str | None = None
     status: str
     progress: float
     created_at: datetime

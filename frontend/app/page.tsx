@@ -28,11 +28,13 @@ const tabs = [
 
 type Tab = (typeof tabs)[number][0];
 
-function money(value: number | undefined) {
-  return new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 0 }).format(value || 0);
+function money(value: number | null | undefined) {
+  if (value == null || Number.isNaN(value)) return "无法计算";
+  return new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 0 }).format(value);
 }
 
-function pct(value: number | undefined) {
+function pct(value: number | null | undefined) {
+  if (value == null || Number.isNaN(value)) return "无法计算";
   return `${((value || 0) * 100).toFixed(1)}%`;
 }
 
@@ -74,8 +76,10 @@ export default function MerchLabApp() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [validation, setValidation] = useState<UploadValidation | null>(null);
+  const [uploadBatchId, setUploadBatchId] = useState("");
   const [selectedSku, setSelectedSku] = useState<Sku | null>(null);
   const [skuDetail, setSkuDetail] = useState<Awaited<ReturnType<typeof api.skuDetail>> | null>(null);
+  const [selectedExperimentStrategy, setSelectedExperimentStrategy] = useState<Strategy | null>(null);
   const [strategyCompare, setStrategyCompare] = useState<string[]>([]);
   const [strategyPreference, setStrategyPreference] = useState("");
   const [notice, setNotice] = useState("先创建店铺，或直接进入演示店铺。");
@@ -153,7 +157,7 @@ export default function MerchLabApp() {
         category: String(form.get("category") || "家清纸品"),
         use_demo_data: false
       });
-      setNotice("店铺已创建，请上传三份CSV。");
+      setNotice("店铺已创建，请上传经营和成本CSV；退款评价CSV可选。");
       await refreshShops();
       setSelectedShop(shop);
       setActiveTab("import");
@@ -185,14 +189,19 @@ export default function MerchLabApp() {
     runTask(async () => {
       const result = await api.upload(selectedShop.id, form);
       setValidation(result.validation);
+      setUploadBatchId(result.upload_id);
       setNotice(result.validation.can_start_analysis ? "数据校验通过，可以启动经营分析。" : "数据校验未通过，请查看错误详情。");
     });
   }
 
   function runAnalysis() {
     if (!selectedShop) return;
+    if (!uploadBatchId) {
+      setError("请先选择本次上传批次，再启动分析。");
+      return;
+    }
     runTask(async () => {
-      const result = await api.runAnalysis(selectedShop.id);
+      const result = await api.runAnalysis(selectedShop.id, uploadBatchId);
       if (result.status !== "succeeded") throw new Error(result.error_message || "分析任务失败。");
       await loadShopData(selectedShop);
       setNotice("经营分析已完成。");
@@ -228,7 +237,9 @@ export default function MerchLabApp() {
     if (!selectedShop) return;
     const form = new FormData(event.currentTarget);
     runTask(async () => {
-      await api.createExperiment(selectedShop.id, Object.fromEntries(form.entries()));
+      const payload = Object.fromEntries(form.entries());
+      if (!payload.control_sku) delete payload.control_sku;
+      await api.createExperiment(selectedShop.id, payload);
       setExperiments(await api.experiments(selectedShop.id));
       setNotice("实验已创建。");
       setActiveTab("experiments");
@@ -328,6 +339,8 @@ export default function MerchLabApp() {
               refreshStrategies={refreshStrategies}
               comparedStrategies={comparedStrategies}
               toggleCompare={toggleCompare}
+              selectedExperimentStrategy={selectedExperimentStrategy}
+              setSelectedExperimentStrategy={setSelectedExperimentStrategy}
               createExperiment={createExperiment}
             />
           ) : null}
@@ -438,12 +451,12 @@ function ImportView({
   return (
     <div className="grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
       <Panel>
-        <h2 className="mb-4 text-xl font-semibold">上传三份CSV</h2>
+        <h2 className="mb-4 text-xl font-semibold">上传CSV</h2>
         <p className="mb-4 text-sm leading-6 text-muted">当前店铺：{selectedShop?.name || "未选择"}</p>
         <form className="grid gap-4" onSubmit={uploadFiles}>
           <label className="grid gap-2 text-sm">SKU经营汇总CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="sku_operations" accept=".csv" required /></label>
           <label className="grid gap-2 text-sm">SKU成本CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="sku_costs" accept=".csv" required /></label>
-          <label className="grid gap-2 text-sm">退款评价CSV<input className="rounded-ui border border-line bg-white p-2" type="file" name="refunds_reviews" accept=".csv" required /></label>
+          <label className="grid gap-2 text-sm">退款评价CSV（可选）<input className="rounded-ui border border-line bg-white p-2" type="file" name="refunds_reviews" accept=".csv" /></label>
           <button className="h-11 rounded-ui bg-brand text-white" type="submit" disabled={!selectedShop}>上传并校验</button>
           <button className="h-11 rounded-ui border border-brand bg-emerald-50 text-brandDark disabled:opacity-50" type="button" onClick={runAnalysis} disabled={!validation?.can_start_analysis}>
             启动经营分析
@@ -458,6 +471,10 @@ function ImportView({
           <div className="grid gap-4">
             <div className={`rounded-ui border p-4 ${validation.can_start_analysis ? "border-emerald-100 bg-emerald-50 text-emerald-800" : "border-red-100 bg-red-50 text-red-800"}`}>
               {validation.can_start_analysis ? "校验通过，可以启动分析。" : "校验未通过，禁止启动分析。"}
+            </div>
+            <div className="grid gap-3 rounded-ui border border-line bg-wash p-4 text-sm md:grid-cols-2">
+              <div><strong>数据完整度：{validation.completeness_level}</strong><p className="mt-1 text-muted">可用：{validation.available_features.join("、") || "-"}</p></div>
+              <div><strong>暂不可用</strong><p className="mt-1 text-muted">{validation.unavailable_features.join("、") || "无"}；缺失：{validation.missing_for_next_level.join("、") || "无"}</p></div>
             </div>
             <div className="table-scroll">
               <table>
@@ -492,11 +509,16 @@ function ImportView({
 function OverviewView({ dashboard }: { dashboard: Dashboard | null }) {
   if (!dashboard) return <EmptyState text="暂无看板数据。请先上传数据并启动经营分析，或进入演示店铺。" />;
   const k = dashboard.kpis;
+  const usesGrossProfit = dashboard.profit_metric_mode === "gross_profit";
+  const primaryProfitLabel = usesGrossProfit ? "基础毛利" : "贡献利润";
+  const primaryProfit = usesGrossProfit ? k.gross_profit : k.contribution_profit;
+  const primaryMargin = usesGrossProfit ? k.gross_margin : k.contribution_margin;
+  const primaryTrendKey = usesGrossProfit ? "gross_profit" : "contribution_profit";
   return (
     <div className="grid gap-5">
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <Metric label="净销售收入" value={money(k.net_sales_revenue)} helper={`${dashboard.period.start} 至 ${dashboard.period.end}`} />
-        <Metric label="贡献利润" value={money(k.contribution_profit)} helper={`贡献利润率 ${pct(k.contribution_margin)}`} />
+        <Metric label={primaryProfitLabel} value={money(primaryProfit)} helper={`${primaryProfitLabel}率 ${pct(primaryMargin)} · ${dashboard.completeness_level}`} />
         <Metric label="推广费用" value={money(k.ad_spend)} helper={`退款金额 ${money(k.refund_amount)}`} />
         <Metric label="风险SKU" value={`${k.loss_sku_count || 0} / ${k.inventory_risk_sku_count || 0}`} helper="亏损SKU / 库存风险SKU" />
       </div>
@@ -511,7 +533,7 @@ function OverviewView({ dashboard }: { dashboard: Dashboard | null }) {
               <Tooltip />
               <Legend />
               <Line type="monotone" dataKey="net_sales_revenue" name="净销售收入" stroke="#62706a" dot={false} />
-              <Line type="monotone" dataKey="contribution_profit" name="贡献利润" stroke="#0f8f72" dot={false} />
+              <Line type="monotone" dataKey={primaryTrendKey} name={primaryProfitLabel} stroke="#0f8f72" dot={false} />
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -559,6 +581,40 @@ function SkuView({
   loadSkuDetail: (sku: Sku) => void;
   strategies: Strategy[];
 }) {
+  const [sortBy, setSortBy] = useState<keyof Sku>("contribution_profit");
+  const [order, setOrder] = useState<"asc" | "desc">("asc");
+  const [riskFilter, setRiskFilter] = useState("");
+  const [segmentFilter, setSegmentFilter] = useState("");
+  const riskOptions = Array.from(new Set(skus.map((sku) => sku.risk_type)));
+  const segmentOptions = Array.from(new Set(skus.map((sku) => sku.sku_segment)));
+  const profitLabel = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return "贡献利润";
+    if (sku.profit_status === "basic_profit_only") return "基础毛利";
+    return "利润";
+  };
+  const profitValue = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return money(sku.contribution_profit);
+    if (sku.profit_status === "basic_profit_only") return money(sku.gross_profit);
+    return "成本缺失";
+  };
+  const marginValue = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return pct(sku.contribution_margin);
+    if (sku.profit_status === "basic_profit_only") return pct(sku.gross_margin);
+    return "无法计算";
+  };
+  const unitProfitValue = (sku: Sku) => {
+    if (sku.profit_status === "calculated") return money(sku.unit_contribution_profit);
+    if (sku.profit_status === "basic_profit_only") return money(sku.unit_gross_profit);
+    return "成本缺失";
+  };
+  const visibleSkus = [...skus]
+    .filter((sku) => !riskFilter || sku.risk_type === riskFilter)
+    .filter((sku) => !segmentFilter || sku.sku_segment === segmentFilter)
+    .sort((a, b) => {
+      const av = Number(a[sortBy] || 0);
+      const bv = Number(b[sortBy] || 0);
+      return order === "asc" ? av - bv : bv - av;
+    });
   if (!skus.length) return <EmptyState text="暂无SKU结果。请先运行经营分析。" />;
   return (
     <div className="grid gap-5">
@@ -567,20 +623,41 @@ function SkuView({
           <h2 className="text-xl font-semibold">SKU利润与风险</h2>
           <span className="text-xs text-muted">点击SKU查看详情、诊断、限价和策略候选</span>
         </div>
+        <div className="mb-4 grid gap-2 md:grid-cols-4">
+          <select className="h-10 rounded-ui border border-line px-3 text-sm" value={String(sortBy)} onChange={(event) => setSortBy(event.target.value as keyof Sku)}>
+            <option value="contribution_profit">贡献利润</option>
+            <option value="net_sales_revenue">净销售收入</option>
+            <option value="ad_roas">推广ROAS</option>
+            <option value="refund_loss_rate">退款率</option>
+            <option value="inventory_days">库存天数</option>
+          </select>
+          <select className="h-10 rounded-ui border border-line px-3 text-sm" value={order} onChange={(event) => setOrder(event.target.value as "asc" | "desc")}>
+            <option value="asc">升序</option>
+            <option value="desc">降序</option>
+          </select>
+          <select className="h-10 rounded-ui border border-line px-3 text-sm" value={segmentFilter} onChange={(event) => setSegmentFilter(event.target.value)}>
+            <option value="">全部分层</option>
+            {segmentOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select className="h-10 rounded-ui border border-line px-3 text-sm" value={riskFilter} onChange={(event) => setRiskFilter(event.target.value)}>
+            <option value="">全部风险</option>
+            {riskOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+        </div>
         <div className="table-scroll">
           <table>
-            <thead><tr><th>SKU</th><th>商品</th><th>分层</th><th>风险</th><th>净销售收入</th><th>贡献利润</th><th>利润率</th><th>单件利润</th><th>ROAS</th><th>退款率</th><th>库存天数</th></tr></thead>
+              <thead><tr><th>SKU</th><th>商品</th><th>分层</th><th>风险</th><th>净销售收入</th><th>利润指标</th><th>利润率</th><th>单件利润</th><th>ROAS</th><th>退款率</th><th>库存天数</th></tr></thead>
             <tbody>
-              {skus.map((sku) => (
+              {visibleSkus.map((sku) => (
                 <tr key={sku.id} className={selectedSku?.id === sku.id ? "bg-emerald-50" : ""} onClick={() => loadSkuDetail(sku)}>
                   <td><strong>{sku.sku_code}</strong></td>
                   <td>{sku.sku_name}</td>
                   <td><Pill className={tone(sku.sku_segment)}>{sku.sku_segment}</Pill></td>
                   <td>{sku.risk_type}</td>
                   <td>{money(sku.net_sales_revenue)}</td>
-                  <td>{money(sku.contribution_profit)}</td>
-                  <td>{pct(sku.contribution_margin)}</td>
-                  <td>{money(sku.unit_contribution_profit)}</td>
+                  <td>{profitValue(sku)}</td>
+                  <td>{marginValue(sku)}</td>
+                  <td>{unitProfitValue(sku)}</td>
                   <td>{sku.ad_roas.toFixed(2)}</td>
                   <td>{pct(sku.refund_loss_rate)}</td>
                   <td>{sku.inventory_days.toFixed(1)}</td>
@@ -596,7 +673,7 @@ function SkuView({
             <h2 className="mb-4 text-xl font-semibold">{selectedSku.sku_code} 详情</h2>
             <div className="grid gap-3 sm:grid-cols-3">
               <Metric label="收入" value={money(selectedSku.net_sales_revenue)} helper="净销售收入" />
-              <Metric label="利润" value={money(selectedSku.contribution_profit)} helper={`单件 ${money(selectedSku.unit_contribution_profit)}`} />
+              <Metric label={profitLabel(selectedSku)} value={profitValue(selectedSku)} helper={selectedSku.profit_status === "calculated" ? `区间 ${money(selectedSku.contribution_profit_lower || selectedSku.contribution_profit)}—${money(selectedSku.contribution_profit_upper || selectedSku.contribution_profit)}` : selectedSku.profit_status === "basic_profit_only" ? `基础毛利率 ${pct(selectedSku.gross_margin)}` : "成本缺失，暂无法计算利润"} />
               <Metric label="库存" value={`${selectedSku.inventory_days.toFixed(1)}天`} helper={selectedSku.risk_type} />
             </div>
             {skuDetail?.costs?.[0] ? (
@@ -665,6 +742,8 @@ function StrategyView({
   refreshStrategies,
   comparedStrategies,
   toggleCompare,
+  selectedExperimentStrategy,
+  setSelectedExperimentStrategy,
   createExperiment
 }: {
   strategies: Strategy[];
@@ -672,8 +751,16 @@ function StrategyView({
   refreshStrategies: (preference: string) => void;
   comparedStrategies: Strategy[];
   toggleCompare: (id: string) => void;
+  selectedExperimentStrategy: Strategy | null;
+  setSelectedExperimentStrategy: (strategy: Strategy) => void;
   createExperiment: (event: FormEvent<HTMLFormElement>) => void;
 }) {
+  const [actionFilter, setActionFilter] = useState("");
+  const [executionFilter, setExecutionFilter] = useState("");
+  const actionOptions = Array.from(new Set(strategies.map((strategy) => strategy.action_type)));
+  const visibleStrategies = strategies
+    .filter((strategy) => !actionFilter || strategy.action_type === actionFilter)
+    .filter((strategy) => executionFilter === "enabled" ? !strategy.is_disabled : executionFilter === "disabled" ? strategy.is_disabled : true);
   if (!strategies.length) return <EmptyState text="暂无策略候选。请先运行经营分析。" />;
   return (
     <div className="grid gap-5">
@@ -688,8 +775,19 @@ function StrategyView({
             ))}
           </div>
         </div>
+        <div className="mb-4 grid gap-2 md:grid-cols-2">
+          <select className="h-10 rounded-ui border border-line px-3 text-sm" value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}>
+            <option value="">全部动作类型</option>
+            {actionOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+          </select>
+          <select className="h-10 rounded-ui border border-line px-3 text-sm" value={executionFilter} onChange={(event) => setExecutionFilter(event.target.value)}>
+            <option value="">全部执行状态</option>
+            <option value="enabled">可执行</option>
+            <option value="disabled">受限</option>
+          </select>
+        </div>
         <div className="grid gap-4 xl:grid-cols-3">
-          {strategies.map((strategy) => (
+          {visibleStrategies.map((strategy) => (
             <article className="rounded-ui border border-line p-4" key={strategy.id}>
               <div className="mb-3 flex justify-between gap-3">
                 <div><h3 className="font-semibold">{strategy.strategy_name}</h3><p className="text-sm text-muted">{strategy.sku_code} · {strategy.issue_type}</p></div>
@@ -700,11 +798,15 @@ function StrategyView({
                 <div className="rounded-ui bg-wash p-2"><strong className="block text-base">{strategy.expected_impact}</strong>影响</div>
                 <div className="rounded-ui bg-wash p-2"><strong className="block text-base">{strategy.risk_penalty}</strong>风险扣分</div>
               </div>
-              <p className="text-sm leading-6 text-muted">{strategy.recommended_action}</p>
+              <p className="text-sm leading-6 text-muted">{strategy.strategy_code} · {strategy.action_type} · 推荐实验：{strategy.recommended_experiment_method}</p>
+              <p className="mt-2 text-sm leading-6 text-muted">{strategy.recommended_action}</p>
+              <p className="mt-2 text-xs text-muted">预计利润影响：{strategy.estimated_profit_impact_lower == null ? "暂无法可靠量化" : `${money(strategy.estimated_profit_impact_lower)}—${money(strategy.estimated_profit_impact_upper || 0)}`}</p>
               {strategy.disabled_reason ? <p className="mt-2 rounded-ui bg-amber-50 p-2 text-xs text-amber-800">{strategy.disabled_reason}</p> : null}
               <div className="mt-4 flex gap-2">
                 <button className="rounded-ui border border-line px-3 py-2 text-sm" onClick={() => toggleCompare(strategy.id)}>对比</button>
-                <a className={`rounded-ui px-3 py-2 text-sm ${strategy.is_disabled ? "pointer-events-none bg-gray-100 text-gray-400" : "bg-brand text-white"}`} href="#create-experiment">
+                <a className={`rounded-ui px-3 py-2 text-sm ${strategy.is_disabled ? "pointer-events-none bg-gray-100 text-gray-400" : "bg-brand text-white"}`} href="#create-experiment" onClick={() => {
+                  if (!strategy.is_disabled) setSelectedExperimentStrategy(strategy);
+                }}>
                   创建实验
                 </a>
               </div>
@@ -727,27 +829,37 @@ function StrategyView({
       </Panel>
       <Panel className="scroll-mt-8" >
         <h2 id="create-experiment" className="mb-4 text-xl font-semibold">从策略创建实验</h2>
-        <ExperimentForm strategies={strategies} createExperiment={createExperiment} />
+        <ExperimentForm strategies={strategies} selectedStrategy={selectedExperimentStrategy} createExperiment={createExperiment} />
       </Panel>
     </div>
   );
 }
 
-function ExperimentForm({ strategies, createExperiment }: { strategies: Strategy[]; createExperiment: (event: FormEvent<HTMLFormElement>) => void }) {
-  const first = strategies.find((item) => !item.is_disabled) || strategies[0];
+function ExperimentForm({ strategies, selectedStrategy, createExperiment }: { strategies: Strategy[]; selectedStrategy: Strategy | null; createExperiment: (event: FormEvent<HTMLFormElement>) => void }) {
+  const first = selectedStrategy || strategies.find((item) => !item.is_disabled) || strategies[0];
+  const metricOptions = ["贡献利润", "转化率", "退款损失率", "推广ROAS", "单件贡献利润"];
   return (
-    <form className="grid gap-3 md:grid-cols-2" onSubmit={createExperiment}>
+    <form key={first?.id} className="grid gap-3 md:grid-cols-2" onSubmit={createExperiment}>
       <input className="h-10 rounded-ui border border-line px-3" name="name" defaultValue={`${first?.strategy_name || "策略"}实验`} placeholder="实验名称" required />
       <select className="h-10 rounded-ui border border-line px-3" name="strategy_id" defaultValue={first?.id}>
         {strategies.map((strategy) => <option key={strategy.id} value={strategy.id} disabled={strategy.is_disabled}>{strategy.strategy_name}｜{strategy.sku_code}</option>)}
+      </select>
+      <input type="hidden" name="diagnosis_id" value={first?.diagnosis_id || ""} />
+      <select className="h-10 rounded-ui border border-line px-3" name="method" defaultValue={first?.recommended_experiment_method || "before_after"}>
+        <option value="before_after">前后对比</option>
+        <option value="control_sku">对照SKU</option>
       </select>
       <input className="h-10 rounded-ui border border-line px-3" name="target_sku" defaultValue={first?.sku_code} placeholder="实验SKU" required />
       <input className="h-10 rounded-ui border border-line px-3" name="control_sku" placeholder="对照SKU，可选" />
       <input className="h-10 rounded-ui border border-line px-3" name="start_date" type="date" required />
       <input className="h-10 rounded-ui border border-line px-3" name="end_date" type="date" required />
-      <input className="h-10 rounded-ui border border-line px-3" name="core_metric" defaultValue="贡献利润" required />
-      <input className="h-10 rounded-ui border border-line px-3" name="guardrail_metric" defaultValue="退款损失率" required />
-      <textarea className="min-h-24 rounded-ui border border-line p-3 md:col-span-2" name="hypothesis" defaultValue={first?.recommended_action} placeholder="实验假设" required />
+      <select className="h-10 rounded-ui border border-line px-3" name="core_metric" defaultValue="贡献利润">
+        {metricOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+      </select>
+      <select className="h-10 rounded-ui border border-line px-3" name="guardrail_metric" defaultValue="退款损失率">
+        {metricOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+      </select>
+      <textarea className="min-h-24 rounded-ui border border-line p-3 md:col-span-2" name="hypothesis" defaultValue={`如果执行「${first?.strategy_name || "该策略"}」，则 ${first?.sku_code || "目标SKU"} 的核心指标会改善，且护栏指标不显著恶化。`} placeholder="实验假设" required />
       <textarea className="min-h-20 rounded-ui border border-line p-3 md:col-span-2" name="stop_condition" defaultValue="贡献利润连续3天低于基线且退款损失率上升超过2个百分点" placeholder="停止条件" required />
       <textarea className="min-h-20 rounded-ui border border-line p-3 md:col-span-2" name="notes" placeholder="备注" />
       <button className="h-11 rounded-ui bg-brand text-white md:col-span-2" type="submit">创建实验</button>
@@ -756,27 +868,107 @@ function ExperimentForm({ strategies, createExperiment }: { strategies: Strategy
 }
 
 function ExperimentView({ experiments }: { experiments: Experiment[] }) {
+  const [selectedExperimentId, setSelectedExperimentId] = useState(experiments[0]?.id || "");
+  const [resultText, setResultText] = useState("");
+  const [uploadText, setUploadText] = useState("");
+  async function submitManualResult(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedExperimentId) return;
+    const form = new FormData(event.currentTarget);
+    const payload = Object.fromEntries([...form.entries()].map(([key, value]) => [key, Number(value) || value]));
+    await api.manualExperimentResult(selectedExperimentId, payload);
+    const result = await api.experimentResult(selectedExperimentId);
+    setResultText(`建议：${result.recommendation}｜样本量：${result.sample_size}｜核心指标变化：${result.core_metric_change ?? "-"}｜${result.uncertainty}`);
+  }
+  async function submitExperimentData(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedExperimentId) return;
+    const form = new FormData(event.currentTarget);
+    const uploadForm = new FormData();
+    const file = form.get("file");
+    if (file instanceof File) uploadForm.append("file", file);
+    const phase = String(form.get("phase") || "treatment");
+    const group = String(form.get("group") || "target");
+    const upload = await api.uploadExperimentData(selectedExperimentId, uploadForm, phase, group);
+    setUploadText(`已上传 ${upload.rows} 行实验数据：${upload.phase}/${upload.group}`);
+  }
+  async function analyzeSelectedExperiment() {
+    if (!selectedExperimentId) return;
+    const result = await api.analyzeExperiment(selectedExperimentId);
+    setResultText(`建议：${result.recommendation}｜样本量：${result.sample_size}｜净效果：${result.net_effect ?? "-"}｜${result.uncertainty}`);
+  }
   return (
-    <Panel>
-      <h2 className="mb-4 text-xl font-semibold">实验中心</h2>
+    <div className="grid gap-5">
+      <Panel>
+        <h2 className="mb-4 text-xl font-semibold">实验中心</h2>
+        {experiments.length ? (
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>实验</th><th>状态</th><th>方式</th><th>目标SKU</th><th>对照SKU</th><th>核心指标</th><th>护栏指标</th><th>进度</th><th>创建时间</th></tr></thead>
+              <tbody>
+                {experiments.map((experiment) => (
+                  <tr key={experiment.id} className={selectedExperimentId === experiment.id ? "bg-emerald-50" : ""} onClick={() => setSelectedExperimentId(experiment.id)}><td>{experiment.name}</td><td>{experiment.status}</td><td>{experiment.method === "control_sku" ? "对照SKU" : "前后对比"}</td><td>{experiment.target_sku}</td><td>{experiment.control_sku || "-"}</td><td>{experiment.core_metric}</td><td>{experiment.guardrail_metric}</td><td>{Math.round(experiment.progress * 100)}%</td><td>{new Date(experiment.created_at).toLocaleString("zh-CN")}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <EmptyState text="暂无实验。请从策略机会池创建第一个前后对比或对照SKU实验。" />}
+      </Panel>
       {experiments.length ? (
-        <div className="table-scroll">
-          <table>
-            <thead><tr><th>实验</th><th>状态</th><th>方式</th><th>目标SKU</th><th>核心指标</th><th>护栏指标</th><th>进度</th><th>创建时间</th></tr></thead>
-            <tbody>
-              {experiments.map((experiment) => (
-                <tr key={experiment.id}><td>{experiment.name}</td><td>{experiment.status}</td><td>{experiment.method}</td><td>{experiment.target_sku}</td><td>{experiment.core_metric}</td><td>{experiment.guardrail_metric}</td><td>{experiment.progress}%</td><td>{new Date(experiment.created_at).toLocaleString("zh-CN")}</td></tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : <EmptyState text="暂无实验。请从策略机会池创建第一个前后对比或对照SKU实验。" />}
-    </Panel>
+        <Panel>
+          <h2 className="mb-4 text-xl font-semibold">上传实验期数据并自动复盘</h2>
+          <p className="mb-3 text-sm text-muted">可上传标准SKU经营汇总CSV。系统会复用店铺成本表和主分析利润口径，不要求CSV自带贡献利润字段。</p>
+          <form className="grid gap-3 md:grid-cols-5" onSubmit={submitExperimentData}>
+            <select className="h-10 rounded-ui border border-line px-3" value={selectedExperimentId} onChange={(event) => setSelectedExperimentId(event.target.value)}>
+              {experiments.map((experiment) => <option key={experiment.id} value={experiment.id}>{experiment.name}</option>)}
+            </select>
+            <select className="h-10 rounded-ui border border-line px-3" name="phase" defaultValue="treatment">
+              <option value="baseline">基线数据</option>
+              <option value="treatment">实验期数据</option>
+            </select>
+            <select className="h-10 rounded-ui border border-line px-3" name="group" defaultValue="target">
+              <option value="target">实验SKU</option>
+              <option value="control">对照SKU</option>
+            </select>
+            <input className="h-10 rounded-ui border border-line px-3" name="file" type="file" accept=".csv" required />
+            <button className="h-10 rounded-ui bg-brand px-4 text-white" type="submit">上传实验数据</button>
+          </form>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button className="rounded-ui border border-brand bg-emerald-50 px-4 py-2 text-sm text-brandDark" onClick={analyzeSelectedExperiment}>启动实验分析</button>
+            <span className="text-sm text-muted">{uploadText || "上传基线、实验期和对照数据后可生成复盘。"}</span>
+          </div>
+        </Panel>
+      ) : null}
+      {experiments.length ? (
+        <Panel>
+          <h2 className="mb-4 text-xl font-semibold">手工录入实验结果与复盘</h2>
+          <p className="mb-3 text-sm text-muted">对照SKU实验属于准实验，不等同随机A/B测试。</p>
+          <form className="grid gap-3 md:grid-cols-4" onSubmit={submitManualResult}>
+            <select className="h-10 rounded-ui border border-line px-3" value={selectedExperimentId} onChange={(event) => setSelectedExperimentId(event.target.value)}>
+              {experiments.map((experiment) => <option key={experiment.id} value={experiment.id}>{experiment.name}</option>)}
+            </select>
+            <input className="h-10 rounded-ui border border-line px-3" name="baseline_core_metric" placeholder="实验前核心指标" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="treatment_core_metric" placeholder="实验后核心指标" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="baseline_guardrail_metric" placeholder="实验前护栏指标" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="treatment_guardrail_metric" placeholder="实验后护栏指标" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="baseline_orders" placeholder="实验前订单量" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="treatment_orders" placeholder="实验后订单量" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="baseline_contribution_profit" placeholder="实验前贡献利润" required />
+            <input className="h-10 rounded-ui border border-line px-3" name="treatment_contribution_profit" placeholder="实验后贡献利润" required />
+            <button className="h-10 rounded-ui bg-brand px-4 text-white md:col-span-4" type="submit">保存并生成复盘</button>
+          </form>
+          {resultText ? <div className="mt-4 rounded-ui border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-800">{resultText}</div> : null}
+        </Panel>
+      ) : null}
+    </div>
   );
 }
 
 function ReportView({ selectedShop, dashboard }: { selectedShop: Shop | null; dashboard: Dashboard | null }) {
   if (!selectedShop || !dashboard) return <EmptyState text="暂无可导出的分析报告。请先运行经营分析。" />;
+  const usesGrossProfit = dashboard.profit_metric_mode === "gross_profit";
+  const primaryProfitLabel = usesGrossProfit ? "基础毛利" : "贡献利润";
+  const primaryProfit = usesGrossProfit ? dashboard.kpis.gross_profit : dashboard.kpis.contribution_profit;
   return (
     <div className="grid gap-5">
       <Panel>
@@ -791,7 +983,7 @@ function ReportView({ selectedShop, dashboard }: { selectedShop: Shop | null; da
         <h2 className="mb-4 text-xl font-semibold">报告内容预览</h2>
         <div className="grid gap-3 md:grid-cols-3">
           <Metric label="净销售收入" value={money(dashboard.kpis.net_sales_revenue)} helper="经营概况" />
-          <Metric label="贡献利润" value={money(dashboard.kpis.contribution_profit)} helper="SKU利润排名" />
+          <Metric label={primaryProfitLabel} value={money(primaryProfit)} helper="SKU利润排名" />
           <Metric label="高优先级问题" value={`${dashboard.high_priority_issues.length}项`} helper="诊断与策略候选" />
         </div>
       </Panel>

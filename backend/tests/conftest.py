@@ -69,7 +69,7 @@ def analyzed_shop(client: TestClient, sample_files: dict[str, Path]):
     shop = create_shop(client)
     upload = upload_sample_files(client, shop["id"], sample_files)
     assert upload["validation"]["can_start_analysis"] is True
-    run = client.post(f"/api/shops/{shop['id']}/analysis")
+    run = client.post(f"/api/shops/{shop['id']}/analysis", json={"upload_batch_id": upload["upload_id"]})
     assert run.status_code == 200, run.text
     assert run.json()["status"] == "succeeded"
     return shop

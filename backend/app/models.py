@@ -63,6 +63,7 @@ class DataUpload(Base, ShopScopedMixin):
 class AnalysisRun(Base, ShopScopedMixin):
     __tablename__ = "analysis_runs"
 
+    upload_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(40), default="pending")
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -75,6 +76,7 @@ class AnalysisRun(Base, ShopScopedMixin):
 class SkuDailyMetric(Base, ShopScopedMixin):
     __tablename__ = "sku_daily_metrics"
 
+    upload_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     stat_date: Mapped[datetime | None] = mapped_column(Date, nullable=True, index=True)
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -83,6 +85,7 @@ class SkuDailyMetric(Base, ShopScopedMixin):
 class SkuCost(Base, ShopScopedMixin):
     __tablename__ = "sku_costs"
 
+    upload_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
     effective_date: Mapped[datetime | None] = mapped_column(Date, nullable=True)
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -91,6 +94,7 @@ class SkuCost(Base, ShopScopedMixin):
 class RefundEvent(Base, ShopScopedMixin):
     __tablename__ = "refund_events"
 
+    upload_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     event_date: Mapped[datetime | None] = mapped_column(Date, nullable=True, index=True)
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
     event_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -104,14 +108,23 @@ class SkuAnalysisResult(Base, ShopScopedMixin):
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
     sku_name: Mapped[str] = mapped_column(String(240))
     net_sales_revenue: Mapped[float] = mapped_column(Float, default=0)
-    contribution_profit: Mapped[float] = mapped_column(Float, default=0)
-    contribution_margin: Mapped[float] = mapped_column(Float, default=0)
-    unit_contribution_profit: Mapped[float] = mapped_column(Float, default=0)
+    gross_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gross_margin: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit_gross_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    contribution_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    contribution_profit_lower: Mapped[float | None] = mapped_column(Float, nullable=True)
+    contribution_profit_upper: Mapped[float | None] = mapped_column(Float, nullable=True)
+    contribution_margin: Mapped[float | None] = mapped_column(Float, nullable=True)
+    contribution_margin_lower: Mapped[float | None] = mapped_column(Float, nullable=True)
+    contribution_margin_upper: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit_contribution_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
     ad_roas: Mapped[float] = mapped_column(Float, default=0)
     refund_loss_rate: Mapped[float] = mapped_column(Float, default=0)
     inventory_days: Mapped[float] = mapped_column(Float, default=0)
     sku_segment: Mapped[str] = mapped_column(String(80), default="未分层")
     risk_type: Mapped[str] = mapped_column(String(120), default="无明显风险")
+    cost_confidence: Mapped[str] = mapped_column(String(40), default="high")
+    profit_status: Mapped[str] = mapped_column(String(40), default="calculated")
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -140,10 +153,14 @@ class StrategyCandidate(Base, ShopScopedMixin):
     analysis_run_id: Mapped[str] = mapped_column(String(36), index=True)
     diagnosis_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     sku_code: Mapped[str] = mapped_column(String(120), index=True)
+    strategy_code: Mapped[str] = mapped_column(String(80), default="", index=True)
+    action_type: Mapped[str] = mapped_column(String(80), default="operation")
     issue_type: Mapped[str] = mapped_column(String(160))
     strategy_name: Mapped[str] = mapped_column(String(240))
     priority_score: Mapped[float] = mapped_column(Float, default=0)
     expected_impact: Mapped[float] = mapped_column(Float, default=0)
+    estimated_profit_impact_lower: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_profit_impact_upper: Mapped[float | None] = mapped_column(Float, nullable=True)
     data_confidence: Mapped[float] = mapped_column(Float, default=0)
     feasibility: Mapped[float] = mapped_column(Float, default=0)
     speed: Mapped[float] = mapped_column(Float, default=0)
@@ -153,6 +170,7 @@ class StrategyCandidate(Base, ShopScopedMixin):
     disabled_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     reason: Mapped[str] = mapped_column(Text)
     recommended_action: Mapped[str] = mapped_column(Text)
+    recommended_experiment_method: Mapped[str] = mapped_column(String(80), default="before_after")
     raw: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -161,6 +179,8 @@ class Experiment(Base, ShopScopedMixin):
 
     diagnosis_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     strategy_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    analysis_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    upload_batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200))
     hypothesis: Mapped[str] = mapped_column(Text)
     method: Mapped[str] = mapped_column(String(80), default="before_after")
@@ -193,3 +213,14 @@ class ExperimentResult(Base, ShopScopedMixin):
     result_date: Mapped[str] = mapped_column(String(20))
     metric_values: Mapped[dict] = mapped_column(JSON, default=dict)
     conclusion: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ExperimentData(Base, ShopScopedMixin):
+    __tablename__ = "experiment_data"
+
+    experiment_id: Mapped[str] = mapped_column(String(36), index=True)
+    phase: Mapped[str] = mapped_column(String(40), default="treatment")
+    group: Mapped[str] = mapped_column(String(40), default="target")
+    stat_date: Mapped[datetime | None] = mapped_column(Date, nullable=True, index=True)
+    sku_code: Mapped[str] = mapped_column(String(120), index=True)
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)

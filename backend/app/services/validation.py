@@ -15,15 +15,10 @@ FILE_TYPES = {
         "sku": "sku_code",
         "required": [
             "stat_date",
-            "shop_id",
-            "platform",
             "sku_code",
             "sku_name",
-            "order_count",
             "units_sold",
             "paid_amount",
-            "refund_amount",
-            "current_inventory",
         ],
         "numeric": [
             "impressions",
@@ -49,11 +44,6 @@ FILE_TYPES = {
             "sku_code",
             "cost_mode",
             "effective_date",
-            "unit_purchase_cost",
-            "shipping_cost_per_unit",
-            "platform_fee_rate",
-            "min_allowed_price",
-            "lead_time_days",
         ],
         "numeric": [
             "batch_quantity",
@@ -133,13 +123,13 @@ class DataValidationService:
         missing_cost = sorted(ops_skus - cost_skus)
         if missing_cost:
             issue = ValidationIssue(
-                level="error",
+                level="warning",
                 file_type="sku_costs",
                 field="sku_code",
-                message="经营SKU没有成本记录，无法计算贡献利润。",
+                message="经营SKU没有成本记录，相关SKU会降级为估算模式或无法计算确定性贡献利润。",
                 rows=[],
             )
-            blocking.append(issue)
+            warnings.append(issue)
             self._attach_issue(summaries, "sku_costs", issue)
 
         unknown_refunds = sorted(refund_skus - ops_skus)
@@ -154,14 +144,41 @@ class DataValidationService:
             warnings.append(issue)
             self._attach_issue(summaries, "refunds_reviews", issue)
 
+        completeness = self._completeness(payload.frames)
         return UploadValidationRead(
             upload_id=payload.upload_id,
             shop_id=payload.shop_id,
-            can_start_analysis=len(blocking) == 0,
+            can_start_analysis=len(blocking) == 0 and completeness["level"] != "blocked",
+            completeness_level=completeness["level"],
+            available_features=completeness["available"],
+            unavailable_features=completeness["unavailable"],
+            missing_for_next_level=completeness["missing"],
             files=summaries,
             blocking_errors=blocking,
             warnings=warnings,
         )
+
+    def _completeness(self, frames: dict[str, pd.DataFrame]) -> dict[str, list[str] | str]:
+        ops = frames.get("sku_operations", pd.DataFrame())
+        costs = frames.get("sku_costs", pd.DataFrame())
+        refunds = frames.get("refunds_reviews", pd.DataFrame())
+        ops_cols = set(ops.columns)
+        cost_cols = set(costs.columns)
+        refund_cols = set(refunds.columns)
+        has_cost_estimate = "unit_purchase_cost" in cost_cols or {"cost_lower_bound", "cost_upper_bound"}.issubset(cost_cols)
+        l1_ok = {"stat_date", "sku_code", "sku_name", "units_sold", "paid_amount"}.issubset(ops_cols) and has_cost_estimate
+        l2_missing = sorted(({"refund_amount", "ad_spend"} - ops_cols) | ({"platform_fee_rate", "shipping_cost_per_unit", "packaging_cost_per_unit"} - cost_cols))
+        l2_ok = l1_ok and not l2_missing
+        l3_missing = sorted(({"impressions", "clicks", "visitors", "paid_buyers", "current_inventory"} - ops_cols) | ({"lead_time_days", "min_allowed_price"} - cost_cols) | ({"manual_category"} - refund_cols))
+        l3_ok = l2_ok and not l3_missing
+        if l3_ok:
+            return {"level": "L3", "available": ["利润", "推广", "退款", "库存", "限价"], "unavailable": [], "missing": []}
+        if l2_ok:
+            return {"level": "L2", "available": ["利润", "推广", "退款"], "unavailable": ["库存", "限价"], "missing": l3_missing}
+        if l1_ok:
+            return {"level": "L1", "available": ["基础利润"], "unavailable": ["贡献利润", "推广", "退款", "库存", "限价"], "missing": l2_missing + l3_missing}
+        missing = sorted(({"stat_date", "sku_code", "sku_name", "units_sold", "paid_amount"} - ops_cols) | (set() if has_cost_estimate else {"unit_purchase_cost或cost_lower_bound+cost_upper_bound"}))
+        return {"level": "blocked", "available": [], "unavailable": ["基础利润", "贡献利润", "完整诊断"], "missing": missing}
 
     def _validate_frame(self, file_type: str, filename: str, frame: pd.DataFrame) -> FileValidationSummary:
         spec = FILE_TYPES[file_type]
@@ -252,6 +269,23 @@ class DataValidationService:
                         field="cost_lower_bound",
                         message="成本区间上下限错误。",
                         rows=[pos + 2 for pos, bad in enumerate(invalid_bounds.tolist()) if bad][:30],
+                    )
+                )
+        if file_type == "sku_costs":
+            has_unit = pd.Series(False, index=frame.index)
+            if "unit_purchase_cost" in frame.columns:
+                has_unit = pd.to_numeric(frame["unit_purchase_cost"], errors="coerce").fillna(0).gt(0)
+            has_range = pd.Series(False, index=frame.index)
+            if {"cost_lower_bound", "cost_upper_bound"}.issubset(frame.columns):
+                has_range = pd.to_numeric(frame["cost_lower_bound"], errors="coerce").fillna(0).gt(0) & pd.to_numeric(frame["cost_upper_bound"], errors="coerce").fillna(0).gt(0)
+            if len(frame) and not (has_unit | has_range).all():
+                issues.append(
+                    ValidationIssue(
+                        level="warning",
+                        file_type=file_type,
+                        field="unit_purchase_cost",
+                        message="部分成本行缺少采购成本或成本区间，相关SKU利润会显示为无法计算。",
+                        rows=[pos + 2 for pos, ok in enumerate((has_unit | has_range).tolist()) if not ok][:30],
                     )
                 )
 

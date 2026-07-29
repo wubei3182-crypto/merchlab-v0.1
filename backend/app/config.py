@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     default_tenant_id: str = "local-dev"
 
     class Config:
-        env_file = ROOT_DIR.parent / ".env"
+        env_file = ROOT_DIR / ".env"
         env_prefix = "MERCHLAB_"
 
 
